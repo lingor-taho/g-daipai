@@ -1314,7 +1314,8 @@ async function executeBidV3(maxPrice, options = {}) {
   const isDirectNormalBid = strategy === 'direct' && bidMode === 'bid' && productType === 'normal';
   if (isDirectNormalBid || /^\d+min$/.test(strategy)) {
     const autoBidLimit = extractAutoBidLimit();
-    if (hasCurrentHighestBidderNotice() && autoBidLimit >= numericMaxPrice) {
+    const canSkipBid = isDirectNormalBid ? autoBidLimit === numericMaxPrice : autoBidLimit >= numericMaxPrice;
+    if (hasCurrentHighestBidderNotice() && canSkipBid) {
       return {
         success: true,
         noBid: true,

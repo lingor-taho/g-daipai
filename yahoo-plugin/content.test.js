@@ -1240,26 +1240,27 @@ async function testTimedBidStillRaisesLimitWhenHighestAutoBidLimitIsBelowTaskMax
   assert.notEqual(result.stage, 'timed-max-already-set');
 }
 
-async function testDirectBidSucceedsWhenHighestAutoBidLimitCoversTaskMax() {
-  // 已有上限覆盖本次目标时，按最新规则沿原成功回写，不再重新提交。
+async function testDirectBidSubmitsWhenHighestAutoBidLimitDiffers() {
   const statusRegion = createCurrentBidderStatusRegion(1000);
-  const result = await loadAndExecuteBidForTest(
-    '\u73fe\u5728 510\u5186 \u3042\u306a\u305f\u304c\u6700\u9ad8\u984d\u5165\u672d\u8005\u3067\u3059! \u81ea\u52d5\u5165\u672d\u4e0a\u9650 1,000\u5186',
-    { maxPrice: 900, userMaxPrice: 900, strategy: 'direct' },
-    '/jp/auction/x123456789',
-    {
+  for (const target of [900, 1100]) {
+    const input = createTestElement('');
+    input.name = 'bid';
+    const confirm = createTestElement('確認する');
+    const api = loadContentForTest('現在 510円', '/jp/auction/x123456789', {
+      querySelector(selector) {
+        return selector === 'input[name="bid"]' ? input : null;
+      },
       querySelectorAll(selector) {
         if (selector.includes('[role="status"]')) return [statusRegion];
+        if (selector.includes('button')) return [confirm];
         return [];
       }
-    }
-  );
-
-  assert.equal(result.success, true);
-  assert.equal(result.noBid, true);
-  assert.equal(result.stage, 'direct-max-already-set');
-  assert.equal(result.autoBidLimit, 1000);
-  assert.notEqual(result.noStatus, true);
+    });
+    const result = await api.executeBidV3(target, { strategy: 'direct', productType: 'normal', bidMode: 'bid' });
+    assert.equal(result.stage, 'confirm-clicked');
+    assert.equal(input.value, String(target));
+    assert.equal(confirm.clicked, true);
+  }
 }
 
 async function testDirectNormalBidAlreadyHighestBeforeReadingNextBidTotal() {
@@ -5343,7 +5344,7 @@ async function run() {
   await testMultiBidStopsWhenHighestAutoBidLimitReachedMax();
   await testTimedBidStrategiesStopWhenHighestAutoBidLimitReachedMax();
   await testTimedBidStillRaisesLimitWhenHighestAutoBidLimitIsBelowTaskMax();
-  await testDirectBidSucceedsWhenHighestAutoBidLimitCoversTaskMax();
+  await testDirectBidSubmitsWhenHighestAutoBidLimitDiffers();
   await testDirectNormalBidAlreadyHighestBeforeReadingNextBidTotal();
   await testDirectBidOutsideAlreadyHighestRuleKeepsOriginalValidation();
   await testDirectBidWaitsForConfirmButtonEnabledAfterInput();
