@@ -42,11 +42,7 @@ const history = require('../services/auctionHistory');
     db.raw.prepare("UPDATE products SET auction_history_html='RESTORED',auction_history_data='RESTORED' WHERE product_id='c1248070488'").run();
     assert.equal((await submit('c1248070488','refresh-first')).duplicate,true);
     assert.equal(fields('c1248070488').auction_history_data,'RESTORED');
-    await assert.rejects(submit('a1248070488','bad-end',{end_time:past},9501,{
-      fetchProduct: async () => ({success:true,source:'http',data:{
-        auctionId:'a1248070488',productType:'normal',title:base.product_title,currentPrice:20000,endTime:past,auctionStatus:'closed'
-      }})
-    }),/商品已结束/);
+    await assert.rejects(submit('a1248070488','bad-price',{max_price:100}),/最低/);
     assert.equal(fields('a1248070488').auction_history_data,'OLD JSON');
     db.raw.prepare('INSERT INTO yahoo_product_assignments(product_id,account_id,user_id) VALUES(?,?,9502)').run('b1248070488',account);
     await assert.rejects(submit('b1248070488','no-account'),/其他用户提交/);

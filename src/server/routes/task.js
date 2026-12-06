@@ -3,7 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { isFleamarketProduct, isStoredFleamarketProduct, getStoredProductType, FLEAMARKET_BATCH_UNSUPPORTED_MESSAGE } = require('../../shared/fleamarket.cjs');
 const { assertPinUnlocked, assertPurchaseSubmissionAllowed } = require('../services/fleamarketPurchase');
-const { auctionEndMs, isAuctionEnded, isAuctionClosedStatus } = require('../../shared/auctionDeadline.cjs');
+const { isAuctionEnded, isAuctionClosedStatus } = require('../../shared/auctionDeadline.cjs');
 const { withEndedTaskReason } = require('../services/endedTaskReason');
 const db = require('../models');
 const authMiddleware = require('../middleware/auth');
@@ -706,15 +706,9 @@ async function submitAuctionTask(context, body, {
       const completeSnapshot = end_time && product_title && product_image_url && Number(current_price) > 0 &&
         tax_type && product_type && shipping_fee_text;
       productInfo = completeSnapshot ? productService.getCachedAuctionProduct(input.productId, savedType || product_type) : null;
-      const mustRefresh = isAuctionEnded(end_time) || isAuctionEnded(productInfo?.endTime) ||
-        isAuctionClosedStatus(productInfo?.auctionStatus);
-      if (!productInfo || mustRefresh) {
+      if (!productInfo) {
         const result = await fetchProduct(input.standardUrl, {recordedProductType:savedType || undefined});
         productInfo = result?.data;
-        if (result?.source === 'cache-fallback' && (mustRefresh || isAuctionEnded(productInfo?.endTime) ||
-            isAuctionClosedStatus(productInfo?.auctionStatus))) {
-          throw submitError('无法确认最新商品状态和截止时间，请稍后重试', 502);
-        }
       }
       if (productInfo?.auctionId !== input.productId ||
           !['normal', 'store'].includes(productInfo.productType) ||
@@ -722,15 +716,9 @@ async function submitAuctionTask(context, body, {
           !(Number(productInfo.currentPrice) > 0 || Number(productInfo.buyoutPrice) > 0)) {
         throw submitError('无法确认商品信息，请重新获取后提交');
       }
-      if (isAuctionEnded(productInfo.endTime) || isAuctionClosedStatus(productInfo.auctionStatus)) {
-        throw Object.assign(submitError('商品已结束，不能提交任务'), { code: 'AUCTION_ENDED' });
-      }
-      if (mustRefresh && (productInfo.auctionStatus !== 'open' || !Number.isFinite(auctionEndMs(productInfo.endTime)))) {
-        throw submitError('无法确认最新商品状态和截止时间，请稍后重试', 502);
-      }
     }
-    const endTime = productInfo?.endTime || (fleamarketProduct ? null : end_time || null);
-    if (isAuctionEnded(endTime) || isAuctionEnded(productInfo?.endTime)) throw submitError('商品已结束，不能提交任务');
+    const endTime = (fleamarketProduct ? productInfo?.endTime : end_time || productInfo?.endTime) || null;
+    if (fleamarketProduct && isAuctionEnded(endTime)) throw submitError('商品已结束，不能提交任务');
     const resolvedTaxType = normalizeTaxType(fleamarketProduct ? productInfo?.taxType : tax_type || productInfo?.taxType);
     const resolvedProductType = fleamarketProduct ? 'fleamarket' : normalizeProductType(product_type || productInfo?.productType, resolvedTaxType);
     const fetchedBuyoutPrice = Number(productInfo?.buyoutPrice || 0) || 0;
@@ -875,10 +863,7 @@ router.post('/submit', async (req, res) => {
   try {
     res.json(await submitAuctionTask({ user: req.user, actingUser: req.actingUser }, req.body));
   } catch (err) {
-    res.status(err.statusCode || 500).json({
-      error: err.message,
-      ...(err.code === 'AUCTION_ENDED' ? { code: err.code } : {})
-    });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
