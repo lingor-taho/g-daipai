@@ -17,7 +17,7 @@ import TaskList from './TaskList';
 import { appendUniqueItems } from '../utils/pagedList';
 import { runDeduped } from '../utils/requestDedupe';
 import { cardStyle, colors, inputBoxStyle, listStyle, outlineButtonStyle, primaryButtonStyle, sectionTitleStyle } from '../styles';
-const { isAuctionEnded } = auctionDeadline;
+const { auctionEndMs, isAuctionEnded, isAuctionClosedStatus } = auctionDeadline;
 const { isStoredFleamarketProduct: isFleamarketProduct, getStoredProductType } = fleamarket;
 
 function extractAuctionId(input) {
@@ -158,6 +158,61 @@ export default function Submit() {
     }
   }, [product]);
   const [submitting, setSubmitting] = useState(false);
+  const [deadlineCheck, setDeadlineCheck] = useState(null);
+  const deadlineUnconfirmed = deadlineCheck?.product === product;
+  useEffect(() => {
+    if (!product || productEnded || fetching || isFleamarketProduct(product)) return;
+    const endMs = auctionEndMs(product.endTime);
+    if (!Number.isFinite(endMs)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const userContext = getBatchClientContext();
+    let timer;
+
+    function scheduleCheck() {
+      const delay = endMs - Date.now() + 1;
+      timer = setTimeout(delay > 0x7fffffff ? scheduleCheck : refreshDeadline, Math.min(0x7fffffff, Math.max(0, delay)));
+    }
+
+    async function refreshDeadline() {
+      if (!isBatchContextCurrent(userContext)) return;
+      setDeadlineCheck({ product, pending: true });
+      try {
+        const { data: result } = await getProductInfo(product.auctionId, product.productType, { signal });
+        if (signal.aborted || !isBatchContextCurrent(userContext)) return;
+        const latest = result?.data;
+        if (latest?.auctionId !== product.auctionId || result.source === 'cache-fallback') {
+          throw new Error('无法确认商品最新截止时间，请重新获取商品信息');
+        }
+        const ended = isAuctionClosedStatus(latest.auctionStatus) || isAuctionEnded(latest.endTime);
+        if (!ended && (latest.auctionStatus !== 'open' || !Number.isFinite(auctionEndMs(latest.endTime)))) {
+          throw new Error('无法确认商品最新截止时间，请重新获取商品信息');
+        }
+        setProduct(current => current === product ? {
+          ...current,
+          endTime: latest.endTime || current.endTime,
+          endedAtRead: ended,
+          currentPrice: latest.currentPrice ?? current.currentPrice,
+          buyoutPrice: latest.buyoutPrice ?? current.buyoutPrice,
+          bidCount: latest.bidCount ?? current.bidCount
+        } : current);
+        setDeadlineCheck(current => current?.product === product ? null : current);
+      } catch (error) {
+        if (signal.aborted || !isBatchContextCurrent(userContext)) return;
+        if (error.response?.status === 404) {
+          setProduct(current => current === product ? null : current);
+        }
+        setDeadlineCheck({ product, pending: false });
+        Toast.show({ content: getApiErrorMessage(error, '无法确认商品最新截止时间，请重新获取商品信息') });
+      }
+    }
+
+    scheduleCheck();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [product, productEnded, fetching]);
   const [storeBidPriceMode, setStoreBidPriceMode] = useState('tax_before');
   const [bidCurrency, setBidCurrency] = useState('jpy');
   const [websiteRate, setWebsiteRate] = useState(null);
@@ -351,7 +406,10 @@ export default function Submit() {
         shippingFeeText: data.shippingFeeText || data.shipping_fee_text || '',
         imageUrl: data.imageUrl || '',
         endTime: data.endTime || '',
-        endedAtRead: isAuctionEnded(data.endTime) || (isFleamarketProduct(data) && data.auctionStatus === 'ended')
+        endedAtRead: isFleamarketProduct(data)
+          ? isAuctionEnded(data.endTime) || data.auctionStatus === 'ended'
+          : res.data?.source !== 'cache-fallback' &&
+            (isAuctionEnded(data.endTime) || isAuctionClosedStatus(data.auctionStatus))
       };
       setProduct(nextProduct);
       favoriteProps.onRefreshFavorite(nextProduct);
@@ -553,7 +611,7 @@ export default function Submit() {
   }
 
   async function handleSubmit() {
-    if (checkingPrice || priceCheckRequest.current?.product === product) return;
+    if (deadlineUnconfirmed || checkingPrice || priceCheckRequest.current?.product === product) return;
     if (product?.priceCheck && product.priceCheck.expiresAt <= Date.now()) {
       Toast.show({ content: '核验价已失效，请重新获取商品信息后核验' });
       return;
@@ -698,6 +756,9 @@ export default function Submit() {
       setLastFetchedUrl('');
       setTaskListVersion(version => version + 1);
     } catch (e) {
+      if (e.response?.data?.code === 'AUCTION_ENDED') {
+        setProduct(current => current === product ? { ...current, endedAtRead: true } : current);
+      }
       Toast.show({ content: getApiErrorMessage(e, '提交失败') });
     } finally {
       setSubmitting(false);
@@ -943,7 +1004,7 @@ export default function Submit() {
           )}
 
           <div style={{ padding: '14px 0 16px' }}>
-            <Button block color="primary" loading={submitting} disabled={submitting || checkingPrice} onClick={handleSubmit} style={primaryButtonStyle}>
+            <Button block color="primary" loading={submitting || (deadlineUnconfirmed && deadlineCheck.pending)} disabled={submitting || checkingPrice || deadlineUnconfirmed} onClick={handleSubmit} style={primaryButtonStyle}>
               {submitting ? '提交中...' : '提交任务'}
             </Button>
           </div>

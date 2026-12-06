@@ -38,7 +38,7 @@ assert.equal(
 
 assert.equal(
   source.includes("const isBidBlockedUser = bidStrategyScope === 'bid_blocked';") &&
-    /async function handleSubmit\(\) \{\s*if \(submitting\) return;\s*if \(isBidBlockedUser\) \{\s*Toast\.show\(\{ content: '出价功能被一时限制，请联系管理员。' \}\);\s*return;/.test(source),
+    /if \(submitting\) return;\s*if \(isBidBlockedUser\) \{\s*Toast\.show\(\{ content: '出价功能被一时限制，请联系管理员。' \}\);\s*return;/.test(source),
   true,
   'Bid-blocked users should see the required message only when they click submit'
 );

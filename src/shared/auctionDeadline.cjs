@@ -9,4 +9,7 @@ function isAuctionEnded(value, nowMs = Date.now()) {
   const endMs = auctionEndMs(value);
   return Number.isFinite(endMs) && endMs < nowMs;
 }
-module.exports = { auctionEndMs, isAuctionEnded };
+function isAuctionClosedStatus(status) {
+  return /closed|ended|sold|cancel|suspend/.test(status || '');
+}
+module.exports = { auctionEndMs, isAuctionEnded, isAuctionClosedStatus };

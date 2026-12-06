@@ -106,12 +106,12 @@ export const getClientSiteConfig = () => api.get('/task/site-config');
 export const getClientBidConfig = () => api.get('/task/bid-config');
 
 export function createGetProductInfo({ apiClient = api } = {}) {
-  return async function getProductInfo(input, productType, {resolveStoredType = false} = {}) {
+  return async function getProductInfo(input, productType, {resolveStoredType = false, signal} = {}) {
     const value = String(input || '').trim();
     const match = value.match(/[a-zA-Z]?\d{8,10}/);
     if (match) return apiClient.get('/proxy/fetch', { params: { url: value, ...(productType ? {productType} : {}),
-      ...(productType || resolveStoredType ? {resolveStoredType:'1'} : {}) } });
-    return apiClient.get('/proxy/fetch', { params: { keyword: value } });
+      ...(productType || resolveStoredType ? {resolveStoredType:'1'} : {}) }, ...(signal ? {signal} : {}) });
+    return apiClient.get('/proxy/fetch', { params: { keyword: value }, ...(signal ? {signal} : {}) });
   };
 }
 
