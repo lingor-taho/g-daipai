@@ -5458,42 +5458,102 @@ const ALTERNATIVE_LOGIN_LOOP_ERROR = '登录方式跳第三次验证，请人工
 
 
 const manualPasskeyProbes = new Map();
+const MANUAL_PASSKEY_TIMEOUT_ERROR = 'Chrome 通行密钥请求超时，刷新后仍未恢复，请检查服务器 Chrome 验证页';
+
 async function selectManualGooglePasskey(tab, options = {}) {
   const { probeOnly = false } = options;
   const canProbe = candidate => isLikelyManualPinTab(candidate) || (probeOnly &&
     /^https:\/\/(?:login\.yahoo\.co\.jp\/|account\.edit\.yahoo\.co\.jp\/|paypayfleamarket-sec\.yahoo\.co\.jp\/item\/z\d{8,10}\/order(?:[/?#]|$))/i.test(candidate?.url || ''));
   if (!tab?.id || !canProbe(tab) || !await getYahooBinding()) return { detected: false };
   const cached = manualPasskeyProbes.get(tab.id);
-  if (!probeOnly && !options.force && cached && Date.now() - cached.at < 2000 && !cached.result?.pinDetected && cached.result?.detected === false) return cached.result;
+  if (!probeOnly && !options.force && cached?.url === tab.url && Date.now() - cached.at < 2000 &&
+      !cached.result?.pinDetected && cached.result?.detected === false) return cached.result;
   const deadline = options.deadline || Date.now() + 20000;
   const result = await withYahooForeground(async () => {
-    if (Date.now() >= deadline) throw new Error('Google 通行密钥选择已超时，请人工处理');
-    const current = await chrome.tabs.get(tab.id).catch(() => null);
-    if (!current || !canProbe(current) || current.url !== tab.url ||
-        (probeOnly ? !current.active : current.status !== 'complete')) return { detected: false };
-    if (!probeOnly) await focusManualPinTabForSystemInput(current.id, yahooForegroundToken);
-    const binding = await getYahooBinding();
-    const windowTitle = 'GDAIPAI-' + binding.accountId + '-' + pluginInstanceId + '-PASSKEY';
-    await chrome.scripting.executeScript({ target: { tabId: current.id }, func: title => { document.title = title; }, args: [windowTitle] });
-    const saved = !probeOnly && chrome.storage.session.get ? await chrome.storage.session.get('manualPasskeyProviderSession') : {};
-    const previous = saved.manualPasskeyProviderSession;
-    if (Date.now() >= deadline) throw new Error('Google 通行密钥选择已超时，请人工处理');
-    const response = await apiFetch(`/api/plugin/manual-passkey/${probeOnly ? 'pin-probe' : 'select'}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ windowTitle, foreground_token: yahooForegroundToken, deadline,
-        previousDialogId: previous?.tabId === current.id && previous.url === current.url ? previous.dialogId : '' })
-    });
-    const state = await response.json();
-    if (!state.success) throw new Error(state.error || 'Google 通行密钥选择失败，请人工处理');
-    if (probeOnly) return state;
-    if (state.clicked) {
-      await chrome.storage.session.set({ manualPasskeyProviderSession: { tabId: current.id, url: current.url, dialogId: state.dialogId } });
-      console.log('[Yahoo Bid] Selected Google Password Manager passkey in the account window');
-    } else if (!state.detected && previous?.tabId === current.id) await chrome.storage.session.remove('manualPasskeyProviderSession');
-    return state;
+    const state = await probeManualGooglePasskey(tab, { canProbe, probeOnly, deadline });
+    if (!state.reloaded) return state;
+
+    const recoveryDeadline = Math.min(deadline, Date.now() + 12000);
+    await waitForTabComplete(tab.id, Math.max(1, recoveryDeadline - Date.now())).catch(() => {});
+    while (Date.now() + 1500 < recoveryDeadline) {
+      await sleep(500);
+      const current = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!current) break;
+      if (current.status !== 'complete') continue;
+      const next = await probeManualGooglePasskey(current, { canProbe, probeOnly, deadline: recoveryDeadline });
+      if (next.tabAfterTimeout?.pendingUrl || next.tabAfterTimeout?.status === 'loading') continue;
+      if (next.timedOut && !next.tabAfterTimeout) continue;
+      if (next.tabAfterTimeout || next.detected || next.pinDetected || !canProbe(current) ||
+          await detectManualEmailPage(current) || await getManualAlternativeLoginState(current) ||
+          await detectManualPinPage(current)) {
+        return { ...next, tabAfterTimeout: next.tabAfterTimeout || current };
+      }
+    }
+    return { timedOut: true };
   });
-  if (!probeOnly) manualPasskeyProbes.set(tab.id, { at: Date.now(), result });
-  return result;
+  if (probeOnly) return result;
+  if (result.tabAfterTimeout) {
+    manualPasskeyProbes.delete(tab.id);
+    return { ...result, timedOut: false };
+  }
+  if (!result.timedOut) {
+    manualPasskeyProbes.set(tab.id, { at: Date.now(), url: tab.url, result });
+    return result;
+  }
+
+  manualPasskeyProbes.delete(tab.id);
+  const id = 'login-passkey-timeout-' + tab.id;
+  const challenge = await fetchCurrentManualCaptchaChallenge().catch(() => null);
+  if (challenge?.id !== id) {
+    await postManualCaptchaChallenge({ id, type: 'login', tabId: tab.id, phase: 'error',
+      message: MANUAL_PASSKEY_TIMEOUT_ERROR, pageUrl: tab.url || '', productId: challenge?.productId || '' });
+  }
+  throw new Error(MANUAL_PASSKEY_TIMEOUT_ERROR);
+}
+
+async function probeManualGooglePasskey(tab, { canProbe, probeOnly, deadline }) {
+  if (!canProbe(tab)) return { detected: false };
+  if (Date.now() >= deadline) throw new Error('Google 通行密钥选择已超时，请人工处理');
+  const current = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!current || !canProbe(current) || current.url !== tab.url ||
+      (probeOnly ? !current.active : current.status !== 'complete')) return { detected: false };
+  if (!probeOnly) await focusManualPinTabForSystemInput(current.id, yahooForegroundToken);
+  const binding = await getYahooBinding();
+  const windowTitle = 'GDAIPAI-' + binding.accountId + '-' + pluginInstanceId + '-PASSKEY';
+  await chrome.scripting.executeScript({ target: { tabId: current.id }, func: title => { document.title = title; }, args: [windowTitle] });
+  const saved = !probeOnly && chrome.storage.session.get
+    ? await chrome.storage.session.get(['manualPasskeyProviderSession', 'manualPasskeyTimeoutTabId']) : {};
+  const previous = saved.manualPasskeyProviderSession;
+  if (Date.now() >= deadline) throw new Error('Google 通行密钥选择已超时，请人工处理');
+  const response = await apiFetch(`/api/plugin/manual-passkey/${probeOnly ? 'pin-probe' : 'select'}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ windowTitle, foreground_token: yahooForegroundToken, deadline,
+      previousDialogId: previous?.tabId === current.id && previous.url === current.url ? previous.dialogId : '' })
+  });
+  const state = await response.json();
+  if (!state.success) throw new Error(state.error || 'Google 通行密钥选择失败，请人工处理');
+  if (probeOnly) return state;
+  if (state.timedOut) {
+    const latest = await chrome.tabs.get(current.id);
+    if (latest.url !== current.url || latest.windowId !== current.windowId ||
+        latest.pendingUrl || latest.status !== 'complete') {
+      return { ...state, tabAfterTimeout: latest };
+    }
+    if (await detectManualEmailPage(latest)) return { ...state, tabAfterTimeout: latest };
+    if (saved.manualPasskeyTimeoutTabId === current.id) return state;
+    await chrome.storage.session.set({ manualPasskeyTimeoutTabId: current.id });
+    if (previous?.tabId === current.id) await chrome.storage.session.remove('manualPasskeyProviderSession');
+    const reloaded = await chrome.tabs.reload(current.id).then(() => true, () => false);
+    return { ...state, reloaded };
+  }
+  if ((state.detected || state.pinDetected) && saved.manualPasskeyTimeoutTabId === current.id) {
+    await chrome.storage.session.remove('manualPasskeyTimeoutTabId');
+  }
+  if (state.clicked) {
+    await chrome.storage.session.set({ manualPasskeyProviderSession: { tabId: current.id, url: current.url, dialogId: state.dialogId } });
+    console.log('[Yahoo Bid] Selected Google Password Manager passkey in the account window');
+  } else if (!state.detected && previous?.tabId === current.id) await chrome.storage.session.remove('manualPasskeyProviderSession');
+  return state;
 }
 
 async function getManualAlternativeLoginState(tab, action = '', fromEmail = false) {
@@ -5624,6 +5684,7 @@ async function handleManualAlternativeLogin(tab, context = {}, fromEmail = false
           }
           if (current.status !== 'complete') continue;
           const nativePasskey = expected === 'verification' ? await selectManualGooglePasskey(current, { deadline }) : { detected: false };
+          current = nativePasskey.tabAfterTimeout || current;
           if (nativePasskey.detected || nativePasskey.pinDetected) return null;
           const next = await getManualAlternativeLoginState(current, '', fromEmail && expected === 'methods');
           if (expected === 'methods' && next?.stage === 'methods') return next;
@@ -5993,7 +6054,11 @@ async function executeManualEmailAttempt(tab, emailPage, session = {}) {
         return { success: true, tab: next };
       }
       const nativePasskey = await emailAttemptStep(attempt, () => selectManualGooglePasskey(next, { deadline: attempt.deadline }));
-      if (nativePasskey.detected || nativePasskey.pinDetected) { verificationTab = next; return { success: true, tab: next }; }
+      next = nativePasskey.tabAfterTimeout || next;
+      if (nativePasskey.detected || nativePasskey.pinDetected || isManualCaptchaTab(next)) {
+        verificationTab = next;
+        return { success: true, tab: next };
+      }
       const emailState = await emailAttemptStep(attempt, () => detectManualEmailPage(next));
       if (emailState?.error) throw new Error('Yahoo 提示邮箱验证码错误或已过期，请人工检查');
       // A fresh input means Yahoo has returned to email verification, even at the same URL.
@@ -6122,8 +6187,10 @@ function isLikelyManualPinTab(tab) {
 }
 
 function isYahooAuthLevelPinUrl(url) {
-  return /:\/\/login\.yahoo\.co\.jp\/config\/login/i.test(String(url || '')) &&
-    /(?:[?&]auth_lv=1|[?&]src=auc|[?&]done=)/i.test(String(url || ''));
+  const loginUrl = String(url || '');
+  return /:\/\/login\.yahoo\.co\.jp\/config\/login/i.test(loginUrl) &&
+    (/(?:[?&]auth_lv=1|[?&]src=auc|[?&]done=)/i.test(loginUrl) ||
+      (/[?&]\.src=auc(?:[&#]|$)/i.test(loginUrl) && /[?&]\.done=/i.test(loginUrl)));
 }
 
 function buildManualVerificationId(type, tab, context = {}) {
@@ -6206,6 +6273,10 @@ async function ensureManualPinChallenge(tab, context = {}) {
   if (await getManualAlternativeLoginState(tab)) return { posted: false };
   if (await detectManualEmailPage(tab)) return resumeAnsweredManualPinChallenge(tab, context);
   const native = await selectManualGooglePasskey(tab);
+  tab = native.tabAfterTimeout || tab;
+  if (native.tabAfterTimeout && await detectManualEmailPage(tab)) {
+    return resumeAnsweredManualPinChallenge(tab, context);
+  }
   if (native.detected || (!native.pinDetected && !await detectManualPinPage(tab))) return { posted: false };
   const current = await fetchCurrentManualCaptchaChallenge().catch(() => null);
   if (current?.found && current.type === 'pin' && !current.answered) {
@@ -6230,6 +6301,7 @@ async function closeStaleManualChallengeIfVerificationGone(verificationTabs = []
   if (Array.isArray(verificationTabs) && verificationTabs.length) return false;
   await chrome.storage.session.remove('manualEmailVerificationSession');
   await chrome.storage.session.remove('manualAlternativeLoginSession');
+  await chrome.storage.session.remove('manualPasskeyTimeoutTabId');
   const current = await fetchCurrentManualCaptchaChallenge().catch(() => null);
   if (!current?.found || !current.id) return false;
   const shouldClose = ['pin', 'email', 'login'].includes(current.type) || current.answered;
@@ -6761,6 +6833,7 @@ async function refreshManualPinPageBeforeAnswer(tab) {
   const pinDetected = await detectManualPinPage(current).catch(() => false);
   if (!pinDetected) return { tab: current };
   const nativePasskey = await selectManualGooglePasskey(current, { force: true });
+  if (nativePasskey.tabAfterTimeout) return { tab: nativePasskey.tabAfterTimeout, nativePin: nativePasskey.pinDetected };
   if (nativePasskey.detected || nativePasskey.pinDetected) return { tab: current, nativePin: nativePasskey.pinDetected };
   await chrome.tabs.update(current.id, { active: true }).catch(() => {});
   if (chrome.tabs.reload) {
@@ -6847,7 +6920,10 @@ async function waitForManualVerificationPageTransition(tab, timeoutMs = 15000, p
       if (!await detectManualEmailPage(current) && !await getManualAlternativeLoginState(current) &&
           !await detectManualPinPage(current)) {
         const native = await selectManualGooglePasskey(current);
-        if (!native.detected && !native.pinDetected) continue;
+        current = native.tabAfterTimeout || current;
+        if (!native.detected && !native.pinDetected &&
+            !(native.tabAfterTimeout && (await detectManualEmailPage(current) ||
+              await getManualAlternativeLoginState(current) || await detectManualPinPage(current)))) continue;
       }
       await lockAlternativeLoginTab(current, { previousTabId: tab.id, previousTabIds: previous });
       break;
@@ -6895,6 +6971,11 @@ async function handleManualVerificationIfPresent(tab, context = {}) {
       current = await chrome.tabs.get(current.id);
     }
     const nativePasskey = await selectManualGooglePasskey(current);
+    if (nativePasskey.tabAfterTimeout) {
+      current = nativePasskey.tabAfterTimeout;
+      rememberManualVerificationTab(current);
+      handled = true;
+    }
     if (nativePasskey.detected) {
       manualVerificationFlowActive = true; handled = true; rememberManualVerificationTab(current);
       await sleep(500);
@@ -6996,14 +7077,25 @@ async function handleManualVerificationIfPresent(tab, context = {}) {
     }
     rememberManualVerificationTab(current);
     // A PIN refresh can open Chrome's native passkey chooser before the PIN.
-    let chooser = await selectManualGooglePasskey(current, { force: true });
-    for (let waiting = 0; chooser.detected && waiting < 4; waiting += 1) {
+    let chooser;
+    for (let waiting = 0; waiting <= 4; waiting += 1) {
+      chooser = await selectManualGooglePasskey(current, { force: true });
+      if (chooser.tabAfterTimeout) {
+        current = chooser.tabAfterTimeout;
+        nativePin = false;
+        rememberManualVerificationTab(current);
+      }
+      if (!chooser.detected || waiting === 4) break;
       await sleep(500);
       current = await chrome.tabs.get(current.id).catch(() => current);
-      chooser = await selectManualGooglePasskey(current, { force: true });
     }
     if (chooser.detected) throw new Error('Google 通行密钥选择窗口未关闭，请人工处理');
     nativePin ||= Boolean(chooser.pinDetected);
+    if (chooser.tabAfterTimeout && !nativePin && !isLikelyManualPinTab(current)) {
+      if (pinAnswer && isManualCaptchaTab(current)) canReusePinAfterCaptcha = true;
+      if (pinChallengeId && !await isStillManualVerificationPage(current)) await closeManualCaptchaChallenge(pinChallengeId);
+      continue;
+    }
     // A PIN refresh can itself return to email. Never type the PIN into that page.
     if (!nativePin && (await detectManualEmailPage(current) || await getManualAlternativeLoginState(current))) continue;
     if (!nativePin && !await detectManualPinPage(current).catch(() => false)) continue;

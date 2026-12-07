@@ -30,6 +30,20 @@ function Usable($e){return $e.Current.IsEnabled -and -not $e.Current.IsOffscreen
 function Key($e){return ($e.GetRuntimeId() -join '-')}
 function Is-Document($e){return $e.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document}
 function Native($e){for($i=0;$e -and $i -lt 50;$i++){if(Is-Document $e){return $false};$e=$walker.GetParent($e)};return $true}
+function Is-PasskeyTimeout($heading,$root){
+ if((Name $heading) -notmatch '^(問題が発生しました|Something went wrong)\.?$' -or -not (Native $heading)){return $false}
+ $container=$heading
+ for($depth=0;$container -and $depth -lt 7;$depth++){
+  if(Is-Document $container){break}
+  $nodes=@($container.FindAll($scope,$all))
+  $detail=$nodes|Where-Object {(Name $_) -match '^(リクエストがタイムアウトになりました|The request timed out)\.?$' -and (Usable $_) -and (Native $_)}|Select-Object -First 1
+  $close=$nodes|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and (Name $_) -match '^(閉じる|Close)$' -and (Usable $_) -and (Native $_)}|Select-Object -First 1
+  if($detail -and $close){return $true}
+  if($container.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window -or (Key $container) -eq (Key $root)){break}
+  $container=$walker.GetParent($container)
+ }
+ return $false
+}
 $windows=@([GDaipaiPasskeyWindow]::Windows())
 $targets=@($windows|Where-Object {
  if(-not [GDaipaiPasskeyWindow]::Title($_).Contains($targetTitle)){return $false}
@@ -50,6 +64,13 @@ foreach($handle in $windows){
   if($label -match '^(PIN\s*を入力してください|Enter (your |the )?PIN)$' -and (Native $heading)){
    $pinVisible=$true
    continue
+  }
+  if(-not $probeOnly -and (Is-PasskeyTimeout $heading $root)){
+   $active=[GDaipaiPasskeyWindow]::GetForegroundWindow()
+   if($active -eq $target -or [GDaipaiPasskeyWindow]::GetAncestor($active,3) -eq $target){
+    Finish @{success=$true;detected=$false;timedOut=$true}
+   }
+   throw 'Account window lost focus during passkey timeout detection'
   }
   if($probeOnly -or $label -notmatch '^(保存した\s*yahoo\.co\.jp\s*のパスキーを使用する|Use (a |your )?saved passkey for yahoo\.co\.jp)$'){continue}
   if(-not (Native $heading)){continue}

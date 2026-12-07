@@ -1,6 +1,6 @@
 # g-daipai 项目说明与当前计划
 
-**最后更新**: 2026-12-06
+**最后更新**: 2026-12-07
 
 本文件是后续接手本项目的主说明和计划记录。只保留当前仍有用的架构、业务规则、生产注意事项、验证命令和下一步计划；已解决且无后续价值的流水记录不要继续堆在这里。
 
@@ -18,6 +18,8 @@
 ---
 
 ## 项目概述
+
+2026-12-07 Chrome 通行密钥请求超时时，插件刷新当前 Yahoo 验证标签一次。后台已提交的 PIN 在确认恢复到输入框后沿原流程使用。刷新仍未恢复显示明确错误，详见 0bh。
 
 2026-12-06 普通／商城拍卖到达旧截止时间后，提交页重新读取 Yahoo。确认延长则更新商品卡，确认结束则隐藏出价表单，状态暂时无法确认时提示重新获取。单商品提交的结束状态由客户端判断，API 按客户端传入的截止时间保存快照并沿原流程入队，详见 0bg。
 
@@ -317,6 +319,12 @@ orders.task_id      N --- 0/1 tasks.id
 ---
 
 ## 当前主计划
+
+### 0bh. Chrome 原生通行密钥超时恢复
+
+- 复用账号及实例窗口标识、前台锁和 Windows UI Automation。仅在 Chrome 原生弹窗同时出现超时标题、请求超时说明和可见关闭按钮时触发恢复。Yahoo 登录 URL 仍仅用于筛选标签，兼容恢复后的 `?.src=auc&.done=`。
+- 提交 PIN 前遇到此弹窗时刷新同一标签一次，等待页面加载后重新识别。提供方选择、直接出现的 PIN 输入框、跳回邮箱均沿原流程。已有 PIN 保留到确认进入 PIN 输入框才执行。已打开邮箱验证码表单时不刷新。
+- 刷新仍未恢复时后台提示检查服务器 Chrome 验证页，同一标签持续超时时不上送 PIN 或循环刷新。P 商品的原生探测仍只读。发布需更新 API 的 `services/manualPasskey.js` 并重启，以及更新各账号插件 `background.js` 并重新加载。真实 Yahoo 登录待验收。
 
 ### 0bg. 拍卖自动延长后的提交与页面更新
 
@@ -1459,6 +1467,10 @@ GET /api/plugin/diagnostics?type=trusted_input
 ---
 
 ## 最近重要变更摘要
+
+### 2026-12-07 通行密钥超时后重载验证页
+
+补齐 PIN 提交时 Chrome 已超时的分支。重新加载后按当前弹窗继续，恢复失败时替换「服务器确认中」提示。详见 0bh。
 
 ### 2026-12-06 重新核对拍卖截止时间
 
@@ -3071,6 +3083,17 @@ npm run regression
 ---
 
 ## 常用验证命令
+
+Chrome 原生通行密钥超时恢复（0bh）
+
+```bash
+node src/server/services/manualPasskey.test.js
+node scripts/run-isolated-regression.cjs src/server/routes/manualPasskey.test.js
+node yahoo-plugin/nativePasskey.test.js
+node yahoo-plugin/emailVerification.test.js
+node yahoo-plugin/alternativeLogin.test.js
+node yahoo-plugin/fleamarketPurchase.test.js
+```
 
 拍卖自动延长后的提交与页面更新（0bg）
 

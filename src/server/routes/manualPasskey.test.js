@@ -8,9 +8,14 @@ const accounts=require('../services/yahooAccounts');
 const native=require('../services/manualPasskey');
 let calls=0;
 let probes=0;
+let timedOut=false;
 native.selectGooglePasskey=async options=>{
- if(options.probeOnly){probes++;return {success:true,pinDetected:true};}
- calls++;assert.ok(options.deadline<=Date.now()+8000);return {success:true,detected:true,clicked:true,dialogId:'test-dialog'};
+ if(options.probeOnly){
+  probes++;
+  return {success:true,pinDetected:!timedOut};
+ }
+ calls++;assert.ok(options.deadline<=Date.now()+8000);
+ return timedOut?{success:true,detected:false,timedOut:true}:{success:true,detected:true,clicked:true,dialogId:'test-dialog'};
 };
 const plugin=require('./plugin');
 (async()=>{
@@ -40,9 +45,15 @@ const plugin=require('./plugin');
   assert.deepEqual(probe.data,{success:true,pinDetected:true});
   assert.equal(probes,1);
   assert.equal(calls,1);
+  timedOut=true;
+  const timeout=await request(a,'/manual-passkey/select',probeBody);
+  assert.equal(timeout.status,200);
+  assert.deepEqual(timeout.data,{success:true,detected:false,timedOut:true});
+  const timeoutProbe=await request(a,'/manual-passkey/pin-probe',probeBody);
+  assert.deepEqual(timeoutProbe.data,{success:true,pinDetected:false});
   assert.equal((await request(a,'/foreground/release',{token:lock.token})).status,200);
   assert.equal((await request(a,'/manual-passkey/select',{windowTitle:title,foreground_token:lock.token})).status,409);
-  assert.equal(calls,1);
-  console.log('Passkey HTTP: foreground token, exact account/instance window, cross-account rejection and deadline cap passed');
+  assert.equal(calls,2);
+  console.log('Passkey HTTP: account/instance scoping, deadline cap and native timeout versus PIN results passed');
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));db.raw.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
