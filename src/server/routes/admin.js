@@ -27,6 +27,7 @@ const {
   refreshPendingShipmentAlerts,
   getGoogleSheetAlerts,
   appendPendingReceiptOrderToGoogleSheet,
+  recordOrderShipment,
   DEFAULT_MULTI_BID_MIN_PRICE,
   DEFAULT_CONFIRM_RECEIPT_HOUR,
   DEFAULT_CONFIRM_RECEIPT_COLOR,
@@ -3745,6 +3746,7 @@ router.post('/receipt-sheet-backfill/run', async (req, res) => {
   const limit = Math.max(1, Math.min(500, Math.floor(Number(req.body?.limit || 100))));
   const rows = await db.getAll(
     `SELECT o.id AS order_id,
+            o.account_id,
             t.product_id,
             o.bundle_group_id
      FROM orders o
@@ -3758,7 +3760,8 @@ router.post('/receipt-sheet-backfill/run', async (req, res) => {
   const processedBundleGroups = new Set();
   const results = [];
   for (const row of rows) {
-    if (row.bundle_group_id && processedBundleGroups.has(row.bundle_group_id)) {
+    const bundleKey = row.bundle_group_id && `${row.account_id}:${row.bundle_group_id}`;
+    if (bundleKey && processedBundleGroups.has(bundleKey)) {
       results.push({
         orderId: row.order_id,
         productId: row.product_id,
@@ -3769,8 +3772,10 @@ router.post('/receipt-sheet-backfill/run', async (req, res) => {
       continue;
     }
     try {
-      const appendResult = await appendPendingReceiptOrderToGoogleSheet(row.order_id, db);
-      if (row.bundle_group_id && !appendResult?.skipped) processedBundleGroups.add(row.bundle_group_id);
+      const appendResult = await accountScope.run({ accountId: row.account_id }, () =>
+        appendPendingReceiptOrderToGoogleSheet(row.order_id, db)
+      );
+      if (bundleKey && !appendResult?.skipped) processedBundleGroups.add(bundleKey);
       results.push({
         orderId: row.order_id,
         productId: row.product_id,
@@ -3821,6 +3826,48 @@ router.post('/orders-resync/run', async (req, res) => {
     queued: results.filter(item => item.success).length,
     failed: results.filter(item => !item.success).length
   });
+});
+
+router.post('/manual-shipment/run', async (req, res) => {
+  const { productId: input, shippingCompany, trackingNumber } = req.body || {};
+  const productId = typeof input === 'string' ? input.trim().toLowerCase() : '';
+  if (!productId || normalizeAuctionUrl(productId)?.auctionId !== productId) {
+    return res.status(400).json({ error: '请输入一个完整的商品 ID' });
+  }
+  for (const value of [shippingCompany, trackingNumber]) {
+    if (value == null) continue;
+    if (typeof value !== 'string' || value.trim().length > 128 || /[\r\n]|^\s*=/.test(value)) {
+      return res.status(400).json({ error: '物流和单号请填写 128 字以内的单行文本，不能以等号开头' });
+    }
+  }
+  try {
+    const orders = await db.getAll(
+      `SELECT o.id, o.account_id, o.order_status
+       FROM orders o JOIN tasks t ON t.id = o.task_id AND t.account_id = o.account_id
+       WHERE t.product_id = ? AND COALESCE(NULLIF(o.product_id, ''), t.product_id) = ?
+       LIMIT 2`,
+      [productId, productId]
+    );
+    if (!orders.length) return res.status(404).json({ error: '系统中没有这个商品订单' });
+    if (orders.length > 1) return res.status(409).json({ error: '该商品对应多笔订单，请先核对订单' });
+    const order = orders[0];
+    if (order.order_status !== ORDER_STATUS_PENDING_SHIPMENT) {
+      return res.status(409).json({ error: '只有待发货订单可以手工发货' });
+    }
+    const shipment = {
+      orderId: order.id,
+      shippingCompany: shippingCompany?.trim() || '未填',
+      trackingNumber: trackingNumber?.trim() || '未填'
+    };
+    const { updated, sheet } = await accountScope.run({ accountId: order.account_id }, () =>
+      recordOrderShipment(db, { ...shipment, adminId: req.user.id })
+    );
+    if (!updated) return res.status(409).json({ error: '订单状态已变化，请重新核对' });
+    res.json({ success: true, productId, ...shipment, orderStatus: ORDER_STATUS_PENDING_RECEIPT, sheet });
+  } catch (error) {
+    console.error('[Admin] manual shipment failed:', error.message || error);
+    res.status(500).json({ error: '手工发货异常，请核对订单状态' });
+  }
 });
 
 router.post('/tracking-rescan/run', async (req, res) => {

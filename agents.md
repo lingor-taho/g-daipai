@@ -1,6 +1,6 @@
 # g-daipai 项目说明与当前计划
 
-**最后更新**: 2026-12-07
+**最后更新**: 2026-12-19
 
 本文件是后续接手本项目的主说明和计划记录。只保留当前仍有用的架构、业务规则、生产注意事项、验证命令和下一步计划；已解决且无后续价值的流水记录不要继续堆在这里。
 
@@ -18,6 +18,8 @@
 ---
 
 ## 项目概述
+
+2026-12-19 后台「数据批处理」新增「手工发货」。卖家已发货但 Yahoo 没有登记物流时，管理员可按商品 ID 将待发货订单转为待收货，物流和单号各自留空按「未填」保存。详见 0bi。
 
 2026-12-07 Chrome 通行密钥请求超时时，插件刷新当前 Yahoo 验证标签一次。后台已提交的 PIN 在确认恢复到输入框后沿原流程使用。刷新仍未恢复显示明确错误，详见 0bh。
 
@@ -319,6 +321,12 @@ orders.task_id      N --- 0/1 tasks.id
 ---
 
 ## 当前主计划
+
+### 0bi. 手工发货
+
+- 每次提交一个商品 ID，普通／商城／P 均支持。只处理唯一匹配的待发货订单，写入时再次检查状态，单号重扫标记不能放宽手工发货条件。后台订单记录显示「手工发货」。
+- 按订单所属 Yahoo 账号复用扫描确认发货的处理，保存物流、单号及发货时间，关闭超期提醒并沿原同捆和查重规则写 Google 表格。写表失败保留待收货，使用「待收货补表格」。后续 Yahoo 登记真实单号后可用「单号重扫」。
+- 发布需更新 API 的 `routes/admin.js`、`routes/plugin.js` 并重启，发布后台 dist。无插件、用户端或数据库结构改动。未部署，未操作生产订单或真实表格。
 
 ### 0bh. Chrome 原生通行密钥超时恢复
 
@@ -1467,6 +1475,10 @@ GET /api/plugin/diagnostics?type=trusted_input
 ---
 
 ## 最近重要变更摘要
+
+### 2026-12-19 后台手工发货
+
+数据批处理增加独立入口，区分订单处理和 Google 写表结果。补表改按订单所属账号处理，避免备用账号补写成功后仍保留失败提醒。详见 0bi。
 
 ### 2026-12-07 通行密钥超时后重载验证页
 
@@ -3083,6 +3095,18 @@ npm run regression
 ---
 
 ## 常用验证命令
+
+手工发货（0bi，隔离 SQLite 和模拟 Google 请求）
+
+```bash
+node scripts/run-isolated-regression.cjs src/server/routes/admin.manualShipment.test.js
+node scripts/run-isolated-regression.cjs src/server/routes/plugin.test.js
+node scripts/run-isolated-regression.cjs src/server/routes/shipmentAlerts.test.js
+node scripts/run-isolated-regression.cjs src/server/routes/fleamarketPurchase.test.js
+npm --prefix src/admin run build
+node scripts/admin-manual-shipment.browser.test.cjs
+git diff --check
+```
 
 Chrome 原生通行密钥超时恢复（0bh）
 

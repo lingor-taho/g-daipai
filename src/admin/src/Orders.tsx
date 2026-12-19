@@ -130,6 +130,7 @@ function renderStatusChangeSource(row: any) {
     admin_store_bundle_backfill: '商城同捆补录',
     admin_transaction_start_reset: '后台初始化',
     admin_order_status_refresh: '后台状态刷新',
+    admin_manual_shipment: '手工发货',
     admin_order_pause: '后台暂停',
     admin_order_resume: '后台恢复',
     user_order_resume: '用户恢复',

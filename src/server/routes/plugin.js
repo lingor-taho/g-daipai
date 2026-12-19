@@ -2581,6 +2581,43 @@ async function getScanJobs(database = db) {
   };
 }
 
+async function recordOrderShipment(database, {
+  orderId, shippingCompany, trackingNumber, trackingRescanRequested = false, adminId = null
+}) {
+  // Only a plugin scan can update an existing shipment through the rescan flag.
+  const manual = adminId !== null;
+  const beforeRows = await getOrderStatusAuditRows(database, [orderId]);
+  const result = await database.query(
+    `UPDATE orders
+     SET order_status = ?,
+         shipping_company = ?,
+         tracking_number = ?,
+         tracking_rescan_requested = 0,
+         shipped_at = COALESCE(shipped_at, CURRENT_TIMESTAMP),
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?
+       AND (order_status = ? ${manual ? '' : 'OR COALESCE(tracking_rescan_requested, 0) = 1'})`,
+    [ORDER_STATUS_PENDING_RECEIPT, shippingCompany || null, trackingNumber, orderId, ORDER_STATUS_PENDING_SHIPMENT]
+  );
+  if (!result.rowCount) return { updated: 0 };
+
+  await autoCloseShipmentAlerts(orderId, database).catch(() => null);
+  await writeOrderStatusAuditLogs(database, beforeRows, {
+    status: ORDER_STATUS_PENDING_RECEIPT,
+    source: manual ? 'admin_manual_shipment' : 'scan_pending_shipment_shipped',
+    metadata: { orderId, shippingCompany, trackingNumber, ...(manual ? { adminId } : {}) }
+  }).catch(error => console.warn('[Yahoo Bid] shipment audit failed:', error.message || error));
+  try {
+    const sheet = trackingRescanRequested
+      ? await updatePendingReceiptOrderGoogleSheet(orderId, database)
+      : await appendPendingReceiptOrderToGoogleSheet(orderId, database);
+    return { updated: result.rowCount, sheet };
+  } catch (error) {
+    console.warn('[Yahoo Bid] Google Sheet shipment write failed:', error.message || error);
+    return { updated: result.rowCount, sheet: { failed: true } };
+  }
+}
+
 async function updateScanStatus(payload = {}, database = db) {
   const orderId = Number(payload.orderId || 0);
   const shippingFeeText = normalizeShippingFeeText(payload.shippingFeeText);
@@ -2620,37 +2657,10 @@ async function updateScanStatus(payload = {}, database = db) {
       err.statusCode = 400;
       throw err;
     }
-    const beforeRows = await getOrderStatusAuditRows(database, [orderId]);
-    const result = await database.query(
-      `UPDATE orders
-       SET order_status = ?,
-           shipping_company = ?,
-           tracking_number = ?,
-           tracking_rescan_requested = 0,
-           shipped_at = COALESCE(shipped_at, CURRENT_TIMESTAMP),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?
-         AND (order_status = ? OR COALESCE(tracking_rescan_requested, 0) = 1)`,
-      [ORDER_STATUS_PENDING_RECEIPT, shippingCompany || null, trackingNumber, orderId, ORDER_STATUS_PENDING_SHIPMENT]
-    );
-    if (result.rowCount) {
-      await autoCloseShipmentAlerts(orderId, database).catch(() => null);
-      await writeOrderStatusAuditLogs(database, beforeRows, {
-        status: ORDER_STATUS_PENDING_RECEIPT,
-        source: 'scan_pending_shipment_shipped',
-          metadata: { orderId, shippingCompany, trackingNumber }
-        }).catch(() => null);
-      if (trackingRescanRequested) {
-        await updatePendingReceiptOrderGoogleSheet(orderId, database).catch(error => {
-          console.warn('[Yahoo Bid] Google Sheet update skipped/failed:', error.message || error);
-        });
-      } else {
-        await appendPendingReceiptOrderToGoogleSheet(orderId, database).catch(error => {
-          console.warn('[Yahoo Bid] Google Sheet append skipped/failed:', error.message || error);
-        });
-      }
-    }
-    return { updated: result.rowCount || 0, shipped: true, shippingCompany, trackingNumber, trackingRescanRequested };
+    const { updated } = await recordOrderShipment(database, {
+      orderId, shippingCompany, trackingNumber, trackingRescanRequested
+    });
+    return { updated, shipped: true, shippingCompany, trackingNumber, trackingRescanRequested };
   }
   if (payload.pendingShipment === true) {
     const daysOverdue = Number(payload.daysOverdue || 0);
@@ -3682,6 +3692,7 @@ module.exports.syncYahooWonOrders = syncYahooWonOrders;
 module.exports.upsertOrderFromTask = upsertOrderFromTask;
 module.exports.getScanJobs = getScanJobs;
 module.exports.updateScanStatus = updateScanStatus;
+module.exports.recordOrderShipment = recordOrderShipment;
 module.exports.getYahooMessageJobs = getYahooMessageJobs;
 module.exports.updateYahooMessageStatus = updateYahooMessageStatus;
 module.exports.normalizeYahooTradeMessageHtml = normalizeYahooTradeMessageHtml;

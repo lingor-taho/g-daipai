@@ -10,6 +10,7 @@ import ProductDataDeletePage from './ProductDataDelete';
 import NormalBundleRepairPage from './NormalBundleRepair';
 import SettlementRollbackPage from './SettlementRollback';
 import AuctionHistoryClearPage from './AuctionHistoryClear';
+import ManualShipmentPage from './ManualShipment';
 
 const labels = {
   shipping: '运费更新',
@@ -32,7 +33,8 @@ const dataBatchTabKeys = new Set([
   'receiptSheetBackfill',
   'trackingRescan',
   'productDataDelete',
-  'auctionHistory'
+  'auctionHistory',
+  'manualShipment'
 ]);
 
 export default function DataBatchPage() {
@@ -44,6 +46,7 @@ export default function DataBatchPage() {
   return (
     <Tabs
       className="admin-data-batch-tabs"
+      tabBarGutter={20}
       activeKey={activeKey}
       onChange={key => navigate(`/data-batch?tab=${encodeURIComponent(key)}`, { replace: true })}
       items={[
@@ -96,6 +99,11 @@ export default function DataBatchPage() {
           key: 'auctionHistory',
           label: '拍卖采集',
           children: <AuctionHistoryClearPage />
+        },
+        {
+          key: 'manualShipment',
+          label: '手工发货',
+          children: <ManualShipmentPage />
         }
       ]}
     />
