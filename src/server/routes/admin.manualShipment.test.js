@@ -106,7 +106,7 @@ const admin = require('./admin');
     raw.prepare("UPDATE orders SET bundle_group_id='group1',bundle_shipping_fee_text='500円' WHERE id IN (?,?)").run(main, child);
     assert.equal((await post({ productId: 'b123456789' })).status, 409);
     assert.equal((await post({ productId: 'a123456789', shippingCompany: '  ', trackingNumber: '' })).data.sheet.appendedRows, 2);
-    assert.deepEqual(rows[1].slice(8, 10), ['未填', '未填']);
+    assert.deepEqual(rows[1].slice(8, 10), ['不明', '不明']);
     assert.equal(order(child).order_status, 'bundle_completed');
     assert.ok(order(child).google_sheet_appended_at);
 
@@ -121,14 +121,14 @@ const admin = require('./admin');
     failWrite = false;
     assert.equal((await post({}, 'receipt-sheet-backfill')).data.appended, 1);
     assert.match(rows[3][2], /paypayfleamarket.*z123456789/);
-    assert.deepEqual(rows[3].slice(8, 10), ['未填', '001234567890']);
+    assert.deepEqual(rows[3].slice(8, 10), ['不明', '001234567890']);
     assert.deepEqual(await onBackup(() => plugin.getGoogleSheetAlerts(db)), []);
 
     const existing = seed('c123456789', 'normal');
     rows.push(['', '', 'c123456789']);
     assert.ok((await post({ productId: 'c123456789', shippingCompany: '日本郵便' })).data.sheet.alreadyExists);
     assert.equal(rows.length, 5);
-    assert.equal(order(existing).tracking_number, '未填');
+    assert.equal(order(existing).tracking_number, '不明');
     configured = false;
     const unconfigured = seed('d123456789', 'normal');
     assert.ok((await post({ productId: 'd123456789' })).data.sheet.skipped);

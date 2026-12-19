@@ -3856,8 +3856,8 @@ router.post('/manual-shipment/run', async (req, res) => {
     }
     const shipment = {
       orderId: order.id,
-      shippingCompany: shippingCompany?.trim() || '未填',
-      trackingNumber: trackingNumber?.trim() || '未填'
+      shippingCompany: shippingCompany?.trim() || '不明',
+      trackingNumber: trackingNumber?.trim() || '不明'
     };
     const { updated, sheet } = await accountScope.run({ accountId: order.account_id }, () =>
       recordOrderShipment(db, { ...shipment, adminId: req.user.id })

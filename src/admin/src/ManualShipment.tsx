@@ -8,7 +8,7 @@ type Result = Shipment & {
   sheet: { failed?: boolean; skipped?: boolean; alreadyExists?: boolean; reason?: string; formatWarning?: string };
 };
 
-const defaults = { shippingCompany: '未填', trackingNumber: '未填' };
+const defaults = { shippingCompany: '不明', trackingNumber: '不明' };
 
 function ShipmentResult({ result }: { result: Result }) {
   const { productId, shippingCompany, trackingNumber, sheet } = result;
@@ -77,7 +77,7 @@ export default function ManualShipmentPage() {
         </Form.Item>
         {(['shippingCompany', 'trackingNumber'] as const).map(field => (
           <Form.Item key={field} name={field} label={field === 'shippingCompany' ? '物流' : '单号'}>
-            <Input allowClear maxLength={128} placeholder="留空按「未填」保存"
+            <Input allowClear maxLength={128} placeholder="留空按「不明」保存"
               onFocus={event => { if (event.target.value === defaults[field]) event.target.select(); }} />
           </Form.Item>
         ))}
