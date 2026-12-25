@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { isStoredFleamarketProduct: isFleamarketProduct, getStoredProductType } = require('../../shared/fleamarket.cjs');
 const db = require('../models');
+const packing = require('../services/packing');
 const { deleteUser } = require('../services/deleteUser');
 const { withEndedTaskReason } = require('../services/endedTaskReason');
 const auctionHistory = require('../services/auctionHistory');
@@ -729,6 +730,10 @@ function buildAdminMessagesListQuery(filters = {}) {
     where.push('o.order_status = ?');
     params.push(orderStatus);
   }
+  if (filters.boxNumber) {
+    where.push('b.box_number = ?');
+    params.push(String(filters.boxNumber));
+  }
   const trackingNumber = String(filters.trackingNumber || '').trim();
   if (trackingNumber) {
     where.push("o.tracking_number LIKE ? ESCAPE '\\'");
@@ -739,6 +744,7 @@ function buildAdminMessagesListQuery(filters = {}) {
      LEFT JOIN users u ON u.id = t.user_id
      LEFT JOIN products p ON p.product_id = COALESCE(o.product_id, t.product_id)
      LEFT JOIN yahoo_trade_messages m ON m.order_id = o.id
+     LEFT JOIN user_packing_boxes b ON b.user_id = t.user_id AND b.product_id = COALESCE(o.product_id, t.product_id)
      WHERE ${where.join(' AND ')}`;
   return {
     rows: {
@@ -748,6 +754,9 @@ function buildAdminMessagesListQuery(filters = {}) {
             o.won_time_text,
             o.order_status,
             o.tracking_number,
+            b.box_number,
+            o.settled_at,
+            o.total_amount_cny,
             o.transaction_url,
             p.product_url,
             p.product_title,
@@ -1092,6 +1101,10 @@ function buildRecentTaskFailureUserReportQuery(filters = {}) {
   };
 }
 
+function orderPayableCny(item) {
+  return item.settled_at ? item.total_amount_cny : null;
+}
+
 function mapAdminOrderListItem(item) {
   const settled = Boolean(item.settled_at);
   const effectiveShippingFeeText = getEffectiveShippingFeeText(item);
@@ -1111,7 +1124,7 @@ function mapAdminOrderListItem(item) {
     jpy_to_cny_rate: settled ? item.jpy_to_cny_rate : null,
     rate_adjustment: settled ? item.rate_adjustment : null,
     has_user_finance_override: settled ? Boolean(item.has_user_finance_override) : null,
-    payable_cny: settled ? item.total_amount_cny : null,
+    payable_cny: orderPayableCny(item),
     order_status: item.order_status || null,
     transaction_start_error: item.transaction_start_error || null,
     latest_status_change_source: item.latest_status_change_source || null,
@@ -1205,6 +1218,7 @@ async function reassignOrderOwner(database, { orderId, userId }) {
         ? database.raw.prepare(`UPDATE tasks SET user_id=?,updated_at=CURRENT_TIMESTAMP
             WHERE product_id=? AND user_id=?`).run(normalizedUserId,current.product_id,current.user_id)
         : database.raw.prepare('UPDATE tasks SET user_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(normalizedUserId,current.task_id);
+      database.raw.prepare('DELETE FROM user_packing_boxes WHERE product_id = ?').run(current.product_id);
       // When the target already has another account allocation, preserve both
       // original bid allocations. The existing order is authoritative for won
       // sync and payment; it keeps its Yahoo account and its newly chosen user.
@@ -1579,6 +1593,39 @@ router.get('/orders/user-won-date-range', async (req, res) => {
   res.json({ items: items.map(mapAdminOrderListItem), total: items.length });
 });
 
+router.get('/packing/boxes', (req, res) => {
+  const username = String(req.query.username || '').trim();
+  const numbers = db.raw.prepare(`SELECT DISTINCT b.box_number FROM user_packing_boxes b
+    JOIN users u ON u.id = b.user_id WHERE b.box_number IS NOT NULL
+    AND u.username LIKE ? ORDER BY b.box_number`).pluck().all(`%${username}%`);
+  res.json({ numbers });
+});
+
+router.get('/orders/:id/box', (req, res) => {
+  try {
+    const owner = packing.orderOwner(db.raw, Number(req.params.id));
+    res.json({ ...owner, numbers: packing.listNumbers(db.raw, owner.user_id) });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ error: error.message });
+  }
+});
+
+router.put('/orders/:id/box', (req, res) => {
+  try {
+    res.json(packing.editBox(db.raw, Number(req.params.id), req.body || {}));
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ error: error.message });
+  }
+});
+
+router.post('/packing/backfill', async (req, res) => {
+  try {
+    res.json(await packing.backfill(db));
+  } catch (error) {
+    res.status(error.statusCode || error.googleSheetsStatus || 500).json({ error: error.message });
+  }
+});
+
 router.get('/messages', async (req, res) => {
   const query = buildAdminMessagesListQuery(req.query || {});
   const [items, countResult] = await Promise.all([
@@ -1586,7 +1633,7 @@ router.get('/messages', async (req, res) => {
     db.getOne(query.count.sql, query.count.params)
   ]);
   res.json({
-    items,
+    items: items.map(item => ({ ...item, payable_cny: orderPayableCny(item) })),
     total: countResult?.total || 0,
     current: query.pagination.current,
     pageSize: query.pagination.pageSize

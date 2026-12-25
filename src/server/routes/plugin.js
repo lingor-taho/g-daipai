@@ -9,6 +9,7 @@ const { normalizeYahooWonTimeText } = require('../services/yahooWonTime');
 const { ENDED_REASON } = require('../services/endedTaskReason');
 const { execFile } = require('child_process');
 const db = require('../models');
+const packing = require('../services/packing');
 const yahooAccounts = require('../services/yahooAccounts');
 const accountScope = require('../services/yahooAccountContext');
 const foreground = require('../services/yahooForeground');
@@ -68,7 +69,17 @@ router.use((req, res, next) => {
               if(!id) continue;
               const token=yahooAccounts.randomUUID();
               const inserted=db.raw.prepare('INSERT OR IGNORE INTO yahoo_work_claims VALUES(?,?,?,?,?,?)').run(value.accountId,kind,id,value.instanceId,token,Date.now());
-              if(inserted.changes) claimed.push({...job,claimToken:token,account_id:value.accountId});
+              if (!inserted.changes) continue;
+              const { packingEntries, ...work } = job;
+              if (kind === 'confirm-receipt' && packingEntries) {
+                try {
+                  db.raw.prepare(`INSERT INTO receipt_box_candidates(account_id,kind,object_id,entries)
+                    VALUES(?,?,?,?)`).run(value.accountId, kind, id, JSON.stringify(packingEntries));
+                } catch (error) {
+                  console.warn('[Packing] 暂存箱号失败', id, error.message);
+                }
+              }
+              claimed.push({...work,claimToken:token,account_id:value.accountId});
             }
             data={...data,...(data.jobs ? {jobs:claimed,total:claimed.length} : {job:claimed[0] || null})};
           } else if(res.statusCode<400 && workflow[2]==='status' && objectId) {
@@ -2889,12 +2900,13 @@ async function getConfirmReceiptJobs(database = db, options = {}) {
     [ORDER_STATUS_PENDING_RECEIPT, ORDER_STATUS_PENDING_PAYMENT, ORDER_STATUS_PENDING_SETTLEMENT]
   );
   const receiptIds = rows.filter(row => row.order_status === ORDER_STATUS_PENDING_RECEIPT).map(row => row.product_id);
+  const packingNumbers = new Map();
   let sheetMatches = {};
   if (receiptIds.length) {
     try {
       if (!options.findRowsByProductIdsWithAnyColor) await applyGoogleSheetsConfigFromDb(database);
       const resolver = options.findRowsByProductIdsWithAnyColor || findRowsByProductIdsWithAnyColor;
-      sheetMatches = await resolver(receiptIds, colorHex);
+      sheetMatches = await resolver(receiptIds, colorHex, { packingNumbers });
     } catch (error) {
       const sheetQueryError = new Error(`Google 表格查询失败：商品ID ${receiptIds[0]}，原因：${error.message || String(error)}`);
       sheetQueryError.statusCode = error.googleSheetsTimeout ? 504 : (error.googleSheetsStatus === 429 ? 429 : 502);
@@ -2929,6 +2941,8 @@ async function getConfirmReceiptJobs(database = db, options = {}) {
       sheetError
     });
   }
+  await packing.receiptCandidates(database, jobs, packingNumbers)
+    .catch(error => console.warn('[Packing] 获取装箱商品失败', error.message));
   return {
     jobs,
     total: jobs.length,
@@ -3046,6 +3060,13 @@ async function updateConfirmReceiptStatus(payload = {}, database = db) {
     );
   }
   if (result.rowCount) {
+    if (payload.claim_token && database.raw) {
+      try {
+        packing.completeReceipt(database.raw, accountScope.accountId(), orderId, payload.claim_token, beforeRows);
+      } catch (error) {
+        console.warn('[Packing] 自动装箱失败，可在数据批处理补录', orderId, error.message);
+      }
+    }
     await saveConfigValue(database, 'confirm_receipt_alert_message', '');
     await writeOrderStatusAuditLogs(database, beforeRows, {
       status: ORDER_STATUS_COMPLETED,

@@ -5,6 +5,8 @@ function testBuildMessageReadCsvUsesRequestedColumnsAndEscapesValues() {
   const csv = buildMessageReadCsv([
     {
       username: 'stone',
+      box_number: 35,
+      payable_cny: 150.5,
       product_id: 'm1234567890',
       product_type: 'normal',
       product_url: 'https://auctions.yahoo.co.jp/jp/auction/m1234567890',
@@ -16,8 +18,8 @@ function testBuildMessageReadCsvUsesRequestedColumnsAndEscapesValues() {
 
   assert.equal(
     csv,
-    '用户名,商品url,商品名称,落札时间,追踪号\r\n' +
-      'stone,https://auctions.yahoo.co.jp/jp/auction/m1234567890,"商品 ""A"", 未使用",上海时间:2026-08-18 14:35:00,646715100662'
+    '用户名,商品id,商品url,商品名称,箱号,应付款,落札时间,追踪号\r\n' +
+      'stone,m1234567890,https://auctions.yahoo.co.jp/jp/auction/m1234567890,"商品 ""A"", 未使用",35,150.50,上海时间:2026-08-18 14:35:00,646715100662'
   );
 }
 
@@ -35,8 +37,8 @@ function testBuildMessageReadCsvFallsBackToYahooProductUrl() {
 
   assert.equal(
     csv,
-    '用户名,商品url,商品名称,落札时间,追踪号\r\n' +
-      '小陈,https://auctions.yahoo.co.jp/jp/auction/u1234567890,"换行\n商品",,'
+    '用户名,商品id,商品url,商品名称,箱号,应付款,落札时间,追踪号\r\n' +
+      '小陈,u1234567890,https://auctions.yahoo.co.jp/jp/auction/u1234567890,"换行\n商品",,,,'
   );
 }
 

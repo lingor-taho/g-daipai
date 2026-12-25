@@ -46,8 +46,8 @@ assert.equal(
   source.includes('<SearchBar') &&
     source.includes('placeholder="商品ID或商品标题"') &&
     source.includes('setSearchKeyword(searchInput.trim())') &&
-    source.includes('getWonTaskList({ page: 1, limit: pageSize, search: searchKeyword })') &&
-    source.includes('getWonTaskList({ page: nextPage, limit: pageSize, search: searchKeyword })'),
+    source.includes('getWonTaskList({ page: 1, limit: pageSize, search: searchKeyword, boxNumber })') &&
+    source.includes('getWonTaskList({ page: nextPage, limit: pageSize, search: searchKeyword, boxNumber })'),
   true,
   'WonItems search must query the server by product id/title and preserve filtered infinite scrolling'
 );

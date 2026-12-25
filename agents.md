@@ -1,6 +1,6 @@
 # g-daipai 项目说明与当前计划
 
-**最后更新**: 2026-12-19
+**最后更新**: 2026-12-25
 
 本文件是后续接手本项目的主说明和计划记录。只保留当前仍有用的架构、业务规则、生产注意事项、验证命令和下一步计划；已解决且无后续价值的流水记录不要继续堆在这里。
 
@@ -18,6 +18,8 @@
 ---
 
 ## 项目概述
+
+2026-12-25 用户装箱已本地接入。确认收货完了后按 Google 表格 K 列补箱号，后台可手工分箱、取消和补录历史，成交商品和查询订单支持箱号筛选。发布与验收见 0bj。
 
 2026-12-19 后台「数据批处理」新增「手工发货」。卖家已发货但 Yahoo 没有登记物流时，管理员可按商品 ID 将待发货订单转为待收货，物流和单号各自留空按「不明」保存。详见 0bi。
 
@@ -283,6 +285,7 @@ orders.task_id      N --- 0/1 tasks.id
 
 当前状态：
 
+- 用户装箱关系 `user_packing_boxes` 只保存 user_id、product_id、box_number，按商品唯一。独立的 `user_box_numbers` 按用户保留历史箱号，`receipt_box_candidates` 随确认收货领取记录释放。详见 0bj。
 - P 商品发货扫描识别交易页的可见取消标题并沿现有扫描流程更新为取消，详见0ay。
 - 交易批次遇到未完的 Yahoo 验证时保留当前验证页和交易请求，暂停开下一单；拍卖领取、出价、入札中及落札自动同步独立运行，见0ax。
 - 用户端「成交商品」支持隐藏完了和取消订单。普通用户和代理的列表及搜索排除已隐藏订单，用户端管理员可以查看并恢复显示，部署与验证见0aw。
@@ -321,6 +324,13 @@ orders.task_id      N --- 0/1 tasks.id
 ---
 
 ## 当前主计划
+
+### 0bj. 用户装箱和历史补录
+
+- 确认收货同一请求读取 Google 表格 C、K 两列。原 C 列颜色和商品匹配决定领取资格。按行号关联 K 列，仅接受去除首尾空格后的纯数字正整数。重复商品的有效箱号冲突则跳过并记日志。单号重扫保留 K 列已有数字箱号。
+- 按本次领取暂存读数，只有 success／already_completed 实际转为完了才补录，按订单所属用户和商品 ID 校验，同捆逐件匹配。装箱失败不影响订单完了。后台「数据批处理 → 补录装箱信息」读取全部颜色，只处理未记装箱关系的完了订单，冲突商品列在结果中。
+- 后台「查询订单」双击箱号或空白格，可以选该用户已有箱号、新增或取消。新号取用户历史最大值加一，首次为 1。空箱仍可手工选用。手工取消保留空值防止自动恢复。后台不回写表格。订单删除或改归属时清除原装箱关系。用户端成交商品沿用原切换用户、隐藏和分页规则。
+- 发布需更新 API（含 services/packing.js、services/googleSheets.js、models/index.js 和 admin／task／plugin 路由）并重启，自动建表。发布后台和用户端 dist，无扩展改动。部署后在批处理中手动执行历史补录，核对冲突商品及同捆分箱。未部署或操作真实订单、表格。
 
 ### 0bi. 手工发货
 
@@ -1475,6 +1485,10 @@ GET /api/plugin/diagnostics?type=trusted_input
 ---
 
 ## 最近重要变更摘要
+
+### 2026-12-25 用户装箱
+
+按用户独立管理箱号。查询订单 CSV 依次导出用户名、商品id、商品url、商品名称、箱号、应付款、落札时间、追踪号。应付款复用订单管理已结算人民币金额，未结算留空。详见 0bj。
 
 ### 2026-12-19 后台手工发货
 
@@ -3095,6 +3109,21 @@ npm run regression
 ---
 
 ## 常用验证命令
+
+用户装箱（0bj，PowerShell，隔离 SQLite 和模拟表格）
+
+```powershell
+node src/server/services/googleSheets.test.js
+node src/admin/src/messageReadCsv.test.js
+node src/client/src/pages/WonItems.display.test.mjs
+npm --prefix src/admin run build
+npm --prefix src/client run build
+$env:PACKING_BROWSER = '1'
+node scripts/run-isolated-regression.cjs src/server/routes/packing.test.js
+Remove-Item Env:PACKING_BROWSER
+node scripts/admin-manual-shipment.browser.test.cjs
+git diff --check
+```
 
 手工发货（0bi，隔离 SQLite 和模拟 Google 请求）
 

@@ -145,13 +145,15 @@ async function run() {
     assert.equal(response.end_time,expired,'Failure chart endpoint uses the win on another account');
     assert.equal(response.ended_by_win,1);
     assert.equal(response.account_id,undefined);
+    raw.exec(`CREATE TABLE user_packing_boxes(user_id INTEGER, product_id TEXT PRIMARY KEY, box_number INTEGER);
+              ALTER TABLE orders ADD COLUMN user_deleted_at TEXT;`);
     const originalGetAll = db.getAll;
     const originalGetOne = db.getOne;
     db.getAll = async (sql, params) => sql.includes('FROM tasks won_task') ? [{ product_id: 'history', final_price: 2000 }] : originalGetAll(sql, params);
     db.getOne = async () => ({ total: 1 });
     const wonRoute = router.stack.find(layer => layer.route?.path === '/won');
     await wonRoute.route.stack[0].handle({ user: { id: 1 }, actingUser: { id: 2 }, query: {} }, {
-      json(value) { response = value; }, status() { throw new Error('Unexpected won route error'); }
+      set() { return this; }, json(value) { response = value; }, status() { throw new Error('Unexpected won route error'); }
     });
     assert.deepEqual(response.data[0].bid_history.map(item => item.amount), [99999]);
     assert.equal(response.data[0].final_price, 2000, 'The won price remains unchanged');

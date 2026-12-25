@@ -10,6 +10,7 @@ import ProductDataDeletePage from './ProductDataDelete';
 import NormalBundleRepairPage from './NormalBundleRepair';
 import SettlementRollbackPage from './SettlementRollback';
 import AuctionHistoryClearPage from './AuctionHistoryClear';
+import PackingBackfill from './PackingBackfill';
 import ManualShipmentPage from './ManualShipment';
 
 const labels = {
@@ -31,6 +32,7 @@ const dataBatchTabKeys = new Set([
   'orderStatus',
   'settlementRollback',
   'receiptSheetBackfill',
+  'packingBackfill',
   'trackingRescan',
   'productDataDelete',
   'auctionHistory',
@@ -46,7 +48,7 @@ export default function DataBatchPage() {
   return (
     <Tabs
       className="admin-data-batch-tabs"
-      tabBarGutter={20}
+      tabBarGutter={12}
       activeKey={activeKey}
       onChange={key => navigate(`/data-batch?tab=${encodeURIComponent(key)}`, { replace: true })}
       items={[
@@ -84,6 +86,11 @@ export default function DataBatchPage() {
           key: 'receiptSheetBackfill',
           label: labels.receiptSheetBackfill,
           children: <ReceiptSheetBackfillPage />
+        },
+        {
+          key: 'packingBackfill',
+          label: '补录装箱信息',
+          children: <PackingBackfill />
         },
         {
           key: 'trackingRescan',

@@ -299,6 +299,8 @@ export default function WonItems() {
   const [resumingOrderId, setResumingOrderId] = useState(null);
   const [changingOrderVisibility, setChangingOrderVisibility] = useState(false);
   const [orderListRevision, setOrderListRevision] = useState(0);
+  const [boxNumber, setBoxNumber] = useState('');
+  const [boxNumbers, setBoxNumbers] = useState([]);
   const [searchInput, setSearchInput] = useState('');
   const [searchKeyword, setSearchKeyword] = useState('');
   const requestGenerationRef = useRef(0);
@@ -322,10 +324,12 @@ export default function WonItems() {
     try {
       const actingUserKey = localStorage.getItem('actingUserId') || 'self';
       const res = await runDeduped(
-        `WonItems:getWonTaskList:${actingUserKey}:${searchKeyword}:${orderListRevision}:1`,
-        () => getWonTaskList({ page: 1, limit: pageSize, search: searchKeyword })
+        `WonItems:getWonTaskList:${actingUserKey}:${boxNumber}:${searchKeyword}:${orderListRevision}:1`,
+        () => getWonTaskList({ page: 1, limit: pageSize, search: searchKeyword, boxNumber })
       );
       if (requestGenerationRef.current !== requestGeneration || (localStorage.getItem('actingUserId') || 'self') !== actingUserKey) return;
+      setBoxNumbers(res.data?.boxNumbers || []);
+      if (boxNumber && !res.data?.boxNumbers?.includes(Number(boxNumber))) setBoxNumber('');
       setItems(res.data?.data || []);
       setTotal(Number(res.data?.total || 0));
       setPage(1);
@@ -338,14 +342,14 @@ export default function WonItems() {
     } finally {
       if (requestGenerationRef.current === requestGeneration) setLoading(false);
     }
-  }, [searchKeyword, orderListRevision]);
+  }, [searchKeyword, boxNumber, orderListRevision]);
 
   const loadMore = useCallback(async () => {
     const nextPage = page + 1;
     const requestGeneration = requestGenerationRef.current;
     try {
       const actingUserKey = localStorage.getItem('actingUserId') || 'self';
-      const res = await getWonTaskList({ page: nextPage, limit: pageSize, search: searchKeyword });
+      const res = await getWonTaskList({ page: nextPage, limit: pageSize, search: searchKeyword, boxNumber });
       if (requestGenerationRef.current !== requestGeneration || (localStorage.getItem('actingUserId') || 'self') !== actingUserKey) return;
       setItems(current => appendUniqueItems(current, res.data?.data || [], item => item.order_id || item.id));
       setTotal(Number(res.data?.total || 0));
@@ -354,7 +358,7 @@ export default function WonItems() {
       Toast.show({ content: e.response?.data?.error || '更多成交商品加载失败' });
       throw e;
     }
-  }, [page, searchKeyword]);
+  }, [page, searchKeyword, boxNumber]);
 
   const refreshLoadedItems = useCallback(async () => {
     if (document.visibilityState === 'hidden' || isUserIdle()) return;
@@ -363,16 +367,18 @@ export default function WonItems() {
     const refreshLimit = Math.min(Math.max(page, 1) * pageSize, 100);
     try {
       const res = await runDeduped(
-        `WonItems:refresh:${actingUserKey}:${searchKeyword}:${orderListRevision}:${refreshLimit}`,
-        () => getWonTaskList({ page: 1, limit: refreshLimit, search: searchKeyword })
+        `WonItems:refresh:${actingUserKey}:${boxNumber}:${searchKeyword}:${orderListRevision}:${refreshLimit}`,
+        () => getWonTaskList({ page: 1, limit: refreshLimit, search: searchKeyword, boxNumber })
       );
       if (requestGenerationRef.current !== requestGeneration || (localStorage.getItem('actingUserId') || 'self') !== actingUserKey) return;
+      setBoxNumbers(res.data?.boxNumbers || []);
+      if (boxNumber && !res.data?.boxNumbers?.includes(Number(boxNumber))) setBoxNumber('');
       const refreshedItems = res.data?.data || [];
       setItems(refreshedItems);
       setTotal(Number(res.data?.total || 0));
       setPage(Math.max(1, Math.ceil(refreshedItems.length / pageSize)));
     } catch (_) {}
-  }, [page, searchKeyword, orderListRevision]);
+  }, [page, searchKeyword, boxNumber, orderListRevision]);
 
   useEffect(() => {
     resetWonItems();
@@ -386,7 +392,9 @@ export default function WonItems() {
       setRemarkEditor(null);
       setSearchInput('');
       setSearchKeyword('');
-      resetWonItems();
+      setBoxNumber('');
+      setBoxNumbers([]);
+      setOrderListRevision(value => value + 1);
     };
     window.addEventListener('acting-user-change', handleActingUserChange);
     window.addEventListener(USER_ACTIVE_EVENT, refreshLoadedItems);
@@ -511,6 +519,12 @@ export default function WonItems() {
               aria-label="搜索成交商品"
               style={{ flex: 1, minWidth: 0, '--height': '32px', '--border-radius': '4px' }}
             />
+            <select aria-label="箱号" value={boxNumber} onChange={event => setBoxNumber(event.target.value)}
+              style={{ flex: '0 0 auto', maxWidth: 88, height: 32, padding: '0 4px', fontSize: 13,
+                border: '1px solid #d9d9d9', borderRadius: 5, color: colors.text, background: 'transparent' }}>
+              <option value="">All</option>
+              {boxNumbers.map(number => <option key={number} value={number}>{number}号箱</option>)}
+            </select>
             <Button size="mini" fill="outline" style={{ ...outlineButtonStyle, flex: '0 0 auto' }} onClick={resetWonItems}>刷新</Button>
           </div>
         }
@@ -598,6 +612,7 @@ export default function WonItems() {
                         </span>
                       ) : renderOrderStatusTag(item.order_status)}
                       <span style={{ fontSize: 12, color: colors.muted }}>{strategy}</span>
+                      {item.box_number != null && <Tag color="warning">{item.box_number}号箱</Tag>}
                     </div>
                     {canViewPurchasePage ? (
                       <Button

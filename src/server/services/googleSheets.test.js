@@ -17,6 +17,8 @@ const {
   getSheetConfig,
   isRetryableGoogleSheetsError,
   normalizeGoogleSheetName,
+  buildRowUpdate,
+  parseBoxNumber,
   updateRowsByProductId
 } = require('./googleSheets');
 
@@ -280,13 +282,14 @@ function testAppendRowFormatUsesWhiteBackgroundByDefault() {
   assert.match(request.repeatCell.fields, /userEnteredFormat\.textFormat\.foregroundColor/);
 }
 
-function testFindRowsByProductIdWithAnyColorPathReadsOnlyColumnC() {
+function testReceiptReadsColumnsCAndK() {
   const path = buildFindRowsByProductIdWithAnyColorPath({
     spreadsheetId: 'sheet-id',
     sheetName: '-Ygao-'
   });
 
-  assert.match(path, /ranges=-Ygao-!C%3AC/);
+  assert.match(path, /ranges=-Ygao-!C%3AC&ranges=-Ygao-!K%3AK/);
+  assert.match(path, /startColumn/);
   assert.doesNotMatch(path, /A%3AK/);
   assert.match(path, /backgroundColor/);
 }
@@ -412,7 +415,36 @@ async function testFleamarketExistingLinkedRows() {
   assert.equal(repeated.alreadyExists,true);assert.equal(writes,1,'backfill after success appends no duplicates');
 }
 
+async function testPackingDoesNotChangeReceiptEligibilityOrRescanBoxes() {
+  const cells = Array.from({ length: 11 }, (_, i) => String(i));
+  const match = text => ({ rowNumber: 34, keepBox: !!parseBoxNumber({ formattedValue: text }) });
+  assert.deepEqual(buildRowUpdate('orders', match('035'), cells), {
+    range: 'orders!A34:J34', values: [cells.slice(0, 10)]
+  });
+  assert.deepEqual(buildRowUpdate('orders', match('已发货'), cells), {
+    range: 'orders!A34:K34', values: [cells]
+  });
+  assert.equal(parseBoxNumber({ effectiveValue: { numberValue: 37 } }), 37);
+  for (const value of ['0', '', '35/37', '35号箱', '3.5', '-1', '1e4', '9007199254740992']) {
+    assert.equal(parseBoxNumber({ formattedValue: value }), null);
+  }
+  let calls = 0;
+  const result = await findRowsByProductIdsWithAnyColor(['j1256796246'], '#ffff00', {
+    config: { spreadsheetId: 'legacy', sheetName: 'orders' }, packingNumbers: new Map(),
+    request: async path => {
+      calls++;
+      if (path.includes('K%3AK')) throw Object.assign(new Error('outside grid'), { googleSheetsStatus: 400 });
+      return { sheets: [{ data: [{ startColumn: 2, rowData: [{ values: [{
+        formattedValue: 'j1256796246', userEnteredFormat: { backgroundColor: { red: 1, green: 1 } }
+      }] }] }] }] };
+    }
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.j1256796246.matched, true);
+}
+
 async function run() {
+  await testPackingDoesNotChangeReceiptEligibilityOrRescanBoxes();
   testSheetProductIdsMatchExactly();
   await testAppendChecksExistingRowsAndUncertainResults();
   await testAppendChecksExistingRowsAndUncertainResults(['z705858626','l1244119177']);
@@ -422,7 +454,7 @@ async function run() {
   testExtractSpreadsheetIdFromUrl();
   testAppendRowFormatSetsBlackText();
   testAppendRowFormatUsesWhiteBackgroundByDefault();
-  testFindRowsByProductIdWithAnyColorPathReadsOnlyColumnC();
+  testReceiptReadsColumnsCAndK();
   testBuildEnsureRemarkColumnRequestInsertsKColumn();
   testGoogleSheetsTimeoutUsesBoundedEnvironmentValue();
   await testApplyConfigFromDbOverridesEnv();

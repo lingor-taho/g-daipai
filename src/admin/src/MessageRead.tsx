@@ -141,6 +141,14 @@ function renderOrderStatus(status: string | null | undefined) {
 
 export default function MessageReadPage() {
   const [form] = Form.useForm();
+  const filterUsername = Form.useWatch('username', form) || '';
+  const filterBox = Form.useWatch('boxNumber', form);
+  const [boxNumbers, setBoxNumbers] = useState<number[]>([]);
+  const [boxRevision, setBoxRevision] = useState(0);
+  const [boxEditor, setBoxEditor] = useState<{ row: any; numbers: number[] } | null>(null);
+  const [boxChoice, setBoxChoice] = useState<number | 'new' | 'clear'>();
+  const [savingBox, setSavingBox] = useState(false);
+  const editorSequence = useRef(0);
   const [items, setItems] = useState<any[]>([]);
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
   const [loading, setLoading] = useState(false);
@@ -154,6 +162,63 @@ export default function MessageReadPage() {
   const activeQuery = useRef({ next: pagination, values: {} as any });
   const loadSequence = useRef(0);
   const loadController = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await fetchAdminJson(`/api/admin/packing/boxes?username=${encodeURIComponent(filterUsername)}`,
+          { signal: controller.signal });
+        if (!controller.signal.aborted) setBoxNumbers(data.numbers);
+      } catch (error: any) {
+        if (!controller.signal.aborted) message.error(error.message || '箱号加载失败');
+      }
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [filterUsername, boxRevision]);
+
+  async function openBoxEditor(row: any) {
+    const sequence = ++editorSequence.current;
+    try {
+      const data = await fetchAdminJson(`/api/admin/orders/${row.order_id}/box`);
+      if (sequence !== editorSequence.current) return;
+      if (data.user_id !== row.user_id || data.product_id !== row.product_id) {
+        message.warning('订单归属已变化，请刷新');
+        return;
+      }
+      setBoxChoice(row.box_number ?? undefined);
+      setBoxEditor({ row, numbers: data.numbers });
+    } catch (error: any) {
+      message.error(error.message || '箱号加载失败');
+    }
+  }
+
+  async function saveBox() {
+    if (!boxEditor || boxChoice === undefined || savingBox) return;
+    const { row } = boxEditor;
+    setSavingBox(true);
+    try {
+      const data = await fetchAdminJson(`/api/admin/orders/${row.order_id}/box`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: row.user_id, productId: row.product_id,
+          boxNumber: boxChoice === 'clear' ? null : boxChoice })
+      });
+      message.success(data.boxNumber == null ? '已取消装箱' : `已放入 ${data.boxNumber}号箱`);
+      setBoxEditor(null);
+      setBoxRevision(value => value + 1);
+      setSelectedRowsByKey(previous => previous[row.order_id] ? {
+        ...previous, [row.order_id]: { ...previous[row.order_id], box_number: data.boxNumber }
+      } : previous);
+      const { next, values } = activeQuery.current;
+      const moved = values.boxNumber && values.boxNumber !== data.boxNumber;
+      await load(moved && items.length === 1 ? { ...next, current: Math.max(1, next.current - 1) } : next, values);
+    } catch (error: any) {
+      message.error(error.message || '箱号保存失败');
+    } finally {
+      setSavingBox(false);
+    }
+  }
 
   function clearSelection() {
     setSelectedRowKeys([]);
@@ -182,6 +247,7 @@ export default function MessageReadPage() {
       const trackingNumber = String(values.trackingNumber || '').trim();
       const range = values.wonRange || [];
       if (username) params.set('username', username);
+      if (values.boxNumber) params.set('boxNumber', String(values.boxNumber));
       if (productId) params.set('productId', productId);
       if (productTitle) params.set('productTitle', productTitle);
       if (range[0]) params.set('wonFrom', formatDateOnly(range[0]));
@@ -316,6 +382,10 @@ export default function MessageReadPage() {
       <Form
         form={form}
         layout="inline"
+        initialValues={{ boxNumber: '' }}
+        onValuesChange={changed => {
+          if ('username' in changed) form.setFieldValue('boxNumber', '');
+        }}
         onFinish={values => {
           clearSelection();
           load({ ...pagination, current: 1 }, values);
@@ -324,6 +394,12 @@ export default function MessageReadPage() {
       >
         <Form.Item name="username" label="用户名">
           <Input allowClear placeholder="用户名" style={{ width: 160 }} />
+        </Form.Item>
+        <Form.Item name="boxNumber" label="箱号">
+          <Select style={{ width: 110 }} showSearch optionFilterProp="label"
+            onDropdownVisibleChange={open => { if (open) setBoxRevision(value => value + 1); }}
+            options={[{ value: '', label: 'All' }, ...[...new Set([...boxNumbers, filterBox].filter(Boolean))]
+              .map(value => ({ value, label: `${value}号箱` }))]} />
         </Form.Item>
         <Form.Item name="productId" label="商品ID">
           <Input allowClear placeholder="m123..." style={{ width: 160 }} />
@@ -382,7 +458,7 @@ export default function MessageReadPage() {
           showTotal: total => `共 ${total} 条`,
           onChange: (current, pageSize) => load({ current, pageSize, total: pagination.total })
         }}
-        scroll={{ x: 1230 }}
+        scroll={{ x: 1320 }}
         columns={[
           { title: '用户名', dataIndex: 'username', width: 150, render: value => value || '-' },
           {
@@ -400,6 +476,14 @@ export default function MessageReadPage() {
           { title: '落札时间', dataIndex: 'won_at', width: 180, render: value => formatDateTime(value) },
           { title: '订单状态', dataIndex: 'order_status', width: 120, render: renderOrderStatus },
           { title: '追踪号', dataIndex: 'tracking_number', width: 130, ellipsis: true, render: value => value || '-' },
+          {
+            title: '箱号', dataIndex: 'box_number', width: 90,
+            onCell: (row: any) => ({
+              title: '双击修改箱号', style: { cursor: 'pointer' },
+              onDoubleClick: () => openBoxEditor(row)
+            }),
+            render: value => value == null ? '' : <Tag color="orange">{value}</Tag>
+          },
           {
             title: '消息更新',
             width: 130,
@@ -429,6 +513,26 @@ export default function MessageReadPage() {
           }
         ]}
       />
+
+      <Modal
+        title="修改箱号" open={!!boxEditor} width={380}
+        onCancel={() => { if (!savingBox) setBoxEditor(null); }}
+        onOk={saveBox} confirmLoading={savingBox} okText="确定" cancelText="取消"
+        okButtonProps={{ disabled: boxChoice === undefined || boxChoice === boxEditor?.row.box_number }}
+      >
+        {boxEditor && (
+          <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+            <Typography.Text>{boxEditor.row.username} · {boxEditor.row.product_id}</Typography.Text>
+            <Select aria-label="选择箱号" style={{ width: '100%' }} value={boxChoice}
+              placeholder="请选择箱号" onChange={setBoxChoice} disabled={savingBox}
+              options={[
+                ...boxEditor.numbers.map(value => ({ value, label: `${value}号箱` })),
+                { value: 'new', label: `＋ 新增${(boxEditor.numbers[boxEditor.numbers.length - 1] || 0) + 1}号箱` },
+                ...(boxEditor.row.box_number == null ? [] : [{ value: 'clear', label: '取消装箱' }])
+              ]} />
+          </Space>
+        )}
+      </Modal>
 
       <Modal
         title={selected ? `聊天记录：${selected.product_id}` : '聊天记录'}

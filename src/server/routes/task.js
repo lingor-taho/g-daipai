@@ -1065,10 +1065,20 @@ router.get('/won', async (req, res) => {
     const loginUser = await getClientUser(req.user.id);
     const visibilityFilter = Number(loginUser?.user_level) === 3 ? '' : 'AND o.user_deleted_at IS NULL';
     const searchFilter = buildWonTaskSearchFilter(input.search);
+    if (req.query.boxNumber) {
+      searchFilter.sql += ' AND b.box_number = ?';
+      searchFilter.params.push(String(req.query.boxNumber));
+    }
+    const boxes = await db.getAll(`SELECT DISTINCT b.box_number
+      FROM user_packing_boxes b JOIN tasks t ON t.product_id = b.product_id AND t.user_id = b.user_id
+      JOIN orders o ON o.task_id = t.id
+      WHERE b.user_id = ? AND b.box_number IS NOT NULL AND t.status = 'success' ${visibilityFilter}
+      ORDER BY b.box_number`, [input.userId]);
     const totalRow = await db.getOne(
       `SELECT COUNT(*) AS total
        FROM tasks won_task
        LEFT JOIN orders o ON o.task_id = won_task.id
+       LEFT JOIN user_packing_boxes b ON b.user_id = won_task.user_id AND b.product_id = won_task.product_id
        LEFT JOIN products p ON p.product_id = won_task.product_id
        WHERE won_task.user_id = ?
          AND won_task.status = 'success'
@@ -1081,6 +1091,7 @@ router.get('/won', async (req, res) => {
          t.id,
          o.id AS order_id, o.account_id,
          won_task.product_id,
+         b.box_number,
          p.product_url AS product_url,
          p.product_title AS product_title,
          p.product_image_url AS product_image_url,
@@ -1115,6 +1126,7 @@ router.get('/won', async (req, res) => {
          m.updated_at AS seller_message_updated_at
        FROM tasks won_task
        LEFT JOIN orders o ON o.task_id = won_task.id
+       LEFT JOIN user_packing_boxes b ON b.user_id = won_task.user_id AND b.product_id = won_task.product_id
        INNER JOIN tasks t ON t.id = (
          SELECT t2.id
          FROM tasks t2
@@ -1135,7 +1147,8 @@ router.get('/won', async (req, res) => {
     );
     const histories = await getTaskSubmissionHistory(db, input.userId, [...new Set(tasks.map(task => task.product_id))]);
     const data = tasks.map(task => ({ ...task, bid_history: histories.get(task.product_id) || [] }));
-    res.set('Cache-Control', 'no-store').json({ success: true, data, total: totalRow?.total || 0, page: input.page, limit: input.limit });
+    res.set('Cache-Control', 'no-store').json({ success: true, data, boxNumbers: boxes.map(row => row.box_number),
+      total: totalRow?.total || 0, page: input.page, limit: input.limit });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

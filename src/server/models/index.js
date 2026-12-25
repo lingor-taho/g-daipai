@@ -427,6 +427,38 @@ require('../services/batchTaskQueue').ensureBatchTaskQueueSchema(db);
 const yahooAccounts = require('../services/yahooAccounts');
 const yahooAccountContext = require('../services/yahooAccountContext');
 yahooAccounts.ensureSchema(db);
+db.exec(`
+-- 箱号按用户永久保留，取消装箱后仍可选用。
+CREATE TABLE IF NOT EXISTS user_box_numbers (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  box_number INTEGER NOT NULL CHECK (box_number > 0),
+  PRIMARY KEY (user_id, box_number)
+);
+
+CREATE TABLE IF NOT EXISTS user_packing_boxes (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  product_id TEXT PRIMARY KEY NOT NULL,
+  box_number INTEGER, -- NULL 表示已手工取消，补录跳过
+  FOREIGN KEY (user_id, box_number) REFERENCES user_box_numbers(user_id, box_number)
+);
+CREATE INDEX IF NOT EXISTS idx_packing_user_box ON user_packing_boxes(user_id, box_number);
+CREATE TRIGGER IF NOT EXISTS remove_order_packing AFTER DELETE ON orders
+BEGIN
+  DELETE FROM user_packing_boxes WHERE product_id = COALESCE(OLD.product_id,
+    (SELECT product_id FROM tasks WHERE id = OLD.task_id));
+END;
+
+-- 仅在本轮确认收货领取有效时保存对应商品的表格读数。
+CREATE TABLE IF NOT EXISTS receipt_box_candidates (
+  account_id INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind = 'confirm-receipt'),
+  object_id INTEGER NOT NULL,
+  entries TEXT NOT NULL,
+  PRIMARY KEY (account_id, kind, object_id),
+  FOREIGN KEY (account_id, kind, object_id)
+    REFERENCES yahoo_work_claims(account_id, kind, object_id) ON DELETE CASCADE
+);
+`);
 function decorateAccount(row) {
   if(!row || !row.account_id) return row;
   const a=db.prepare('SELECT account_name,yahoo_id FROM yahoo_accounts WHERE id=?').get(row.account_id);

@@ -495,6 +495,45 @@ function rowMatchesAnyBackgroundColor(rowData = {}, targetHex = '') {
   });
 }
 
+function parseBoxNumber(cell) {
+  const text = extractCellText(cell).trim();
+  const number = Number(text);
+  return /^\d+$/.test(text) && Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
+// C and K are separate GridData ranges. Grid lengths can differ, so pair by absolute row.
+function collectPackingNumbers(data, numbers) {
+  for (const sheet of data.sheets || []) {
+    const byRow = new Map();
+    for (const grid of sheet.data || []) {
+      if (grid.startColumn !== REMARK_COLUMN_INDEX) continue;
+      for (const [i, row] of (grid.rowData || []).entries()) {
+        const number = parseBoxNumber(row.values?.[0]);
+        if (number) byRow.set((grid.startRow || 0) + i, number);
+      }
+    }
+    for (const grid of sheet.data || []) {
+      if (grid.startColumn !== 2) continue;
+      for (const [i, row] of (grid.rowData || []).entries()) {
+        const number = byRow.get((grid.startRow || 0) + i);
+        if (!number) continue;
+        const ids = productIdsFromSheetCell(row.values?.[0]);
+        if (ids.size !== 1) continue;
+        const [id] = ids;
+        numbers.set(id, numbers.has(id) && numbers.get(id) !== number ? null : number);
+      }
+    }
+  }
+}
+
+async function readPackingNumbers(options = {}) {
+  const path = buildFindRowsByProductIdWithAnyColorPath(options.config || getSheetConfig(), true, false);
+  const data = await (options.request || googleRequest)(path);
+  const numbers = new Map();
+  collectPackingNumbers(data, numbers);
+  return numbers;
+}
+
 // Only quota failures are retained; successful sheet data is fresh on every batch.
 const receiptReadCooldowns = new Map();
 async function findRowsByProductIdsWithAnyColor(productIds, targetHex, options = {}) {
@@ -509,7 +548,13 @@ async function findRowsByProductIdsWithAnyColor(productIds, targetHex, options =
   let data;
   try {
     const request = options.request || (path => googleRequest(path, {}, { skipQuotaRetry: true }));
-    data = await request(requestPath);
+    try {
+      data = await request(requestPath);
+    } catch (error) {
+      // Older tabs may only have ten columns. Keep the original receipt check available.
+      if (error.googleSheetsStatus !== 400) throw error;
+      data = await request(buildFindRowsByProductIdWithAnyColorPath(options.config || getSheetConfig(), false));
+    }
   } catch (error) {
     if (error.googleSheetsStatus === 429) {
       error.googleSheetsRetryAt = now() + 60000;
@@ -517,9 +562,18 @@ async function findRowsByProductIdsWithAnyColor(productIds, targetHex, options =
     }
     throw error;
   }
+  if (options.packingNumbers) {
+    try {
+      collectPackingNumbers(data, options.packingNumbers);
+    } catch (error) {
+      options.packingNumbers.clear();
+      console.warn('[Packing] 读取箱号失败', error.message);
+    }
+  }
   const result = Object.fromEntries(ids.map(id => [id, { matched: false, rows: [] }]));
   for (const sheet of data.sheets || []) {
     for (const grid of sheet.data || []) {
+      if ((grid.startColumn ?? 2) !== 2) continue;
       const startRow = Number(grid.startRow || 0);
       for (const [index, rowData] of (grid.rowData || []).entries()) {
         if (!rowMatchesAnyBackgroundColor(rowData, targetHex)) continue;
@@ -534,11 +588,13 @@ async function findRowsByProductIdsWithAnyColor(productIds, targetHex, options =
   return result;
 }
 
-function buildFindRowsByProductIdWithAnyColorPath(config = {}) {
+function buildFindRowsByProductIdWithAnyColorPath(config = {}, includeRemarks = true, includeColor = true) {
   const spreadsheetId = config.spreadsheetId || '';
   const sheetName = config.sheetName || DEFAULT_SHEET_NAME;
-  const range = `${sheetName}!C:C`;
-  return `${spreadsheetId}?includeGridData=true&ranges=${encodeURIComponent(range)}&fields=sheets(data(startRow,rowData(values(formattedValue,userEnteredValue,effectiveValue,userEnteredFormat/backgroundColor,effectiveFormat/backgroundColor))))`;
+  const ranges = (includeRemarks ? ['C:C', 'K:K'] : ['C:C'])
+    .map(range => `ranges=${encodeURIComponent(sheetName + '!' + range)}`).join('&');
+  const color = includeColor ? ',userEnteredFormat/backgroundColor,effectiveFormat/backgroundColor' : '';
+  return `${spreadsheetId}?includeGridData=true&${ranges}&fields=sheets(data(startColumn,startRow,rowData(values(formattedValue,userEnteredValue,effectiveValue,hyperlink${color}))))`;
 }
 
 async function findRowsByProductId(productId) {
@@ -555,11 +611,19 @@ async function findRowsByProductId(productId) {
       const rows = Array.isArray(grid.rowData) ? grid.rowData : [];
       rows.forEach((rowData, index) => {
         if (!rowMatchesProductId(rowData, productId)) return;
-        matches.push({ rowNumber: startRow + index + 1 });
+        matches.push({ rowNumber: startRow + index + 1, keepBox: !!parseBoxNumber(rowData.values?.[REMARK_COLUMN_INDEX]) });
       });
     }
   }
   return { matched: matches.length > 0, rows: matches };
+}
+
+function buildRowUpdate(sheetName, match, values) {
+  const lastColumn = match.keepBox ? 'J' : 'K';
+  return {
+    range: `${sheetName}!A${match.rowNumber}:${lastColumn}${match.rowNumber}`,
+    values: [match.keepBox ? values.slice(0, REMARK_COLUMN_INDEX) : values]
+  };
 }
 
 async function updateRowsByProductId(productId, row) {
@@ -573,10 +637,7 @@ async function updateRowsByProductId(productId, row) {
   await ensureRemarkColumn(spreadsheetId, sheetName);
   const values = row.slice(0, SHEET_REMARK_COLUMN_COUNT);
   while (values.length < SHEET_REMARK_COLUMN_COUNT) values.push('');
-  const data = found.rows.map(match => ({
-    range: `${sheetName}!A${match.rowNumber}:K${match.rowNumber}`,
-    values: [values]
-  }));
+  const data = found.rows.map(match => buildRowUpdate(sheetName, match, values));
   await googleRequest(`${spreadsheetId}/values:batchUpdate`, {
     method: 'POST',
     body: JSON.stringify({
@@ -705,6 +766,9 @@ async function applySheetBaseStyle(spreadsheetId, sheetName) {
 }
 
 module.exports = {
+  buildRowUpdate,
+  parseBoxNumber,
+  readPackingNumbers,
   productIdsFromSheetCell,
   appendRows,
   applyGoogleSheetsConfig,
