@@ -73,7 +73,10 @@ const { chromium } = require('playwright');
       await page.getByRole('dialog').getByRole('button', { name: /^清\s*空$/ }).click();
       await table.getByRole('cell', { name: '缓存', exact: true }).waitFor({ state: 'hidden' });
       assert.equal(await table.getByRole('cell', { name: '数据', exact: true }).count(), 0);
-      assert.equal(await clear.isDisabled(), true);
+      // While the modal closes, aria-hidden may still exclude the page from role queries.
+      const cleared = card('清理日志').locator('button:disabled').filter({ hasText: /^清\s*空$/ });
+      await cleared.waitFor({ state: 'visible' });
+      assert.equal(await cleared.isDisabled(), true);
       assert.deepEqual(writes, [
         ['cache/config', 'PUT', { enabled: true, cleanupHour: 6, retentionDays: 2 }],
         ['cache/run', 'POST', { retentionDays: 2 }],

@@ -114,6 +114,10 @@ async function run() {
     concurrent.queue.enqueue(concurrent.context, { text: 'r1246380884 4980', client_request_id: 'third' });
     assert.equal(concurrent.raw.prepare('SELECT COUNT(*) AS n FROM batch_task_submissions').get().n, 3);
     assert.equal(concurrent.calls.length, 1, 'Later batches enqueue even while Yahoo fetch is blocked');
+    // Single submissions reuse a server-verified product, even when the client snapshot is complete.
+    require('../routes/proxy').productService.cacheProduct({
+      auctionId: 's1246477286', productType: 'normal', title: '单独提交商品', currentPrice: 1000, endTime: '2099-01-01'
+    });
     const single = await submitAuctionTask(concurrent.context, {
       product_url: 's1246477286', max_price: 18800, strategy: 'direct', client_request_id: 'single-during-batch',
       current_price: 1000, bid_count: 0, product_title: '单独提交商品', product_image_url: 'https://example.com/item.jpg',
