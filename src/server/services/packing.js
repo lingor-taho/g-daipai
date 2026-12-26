@@ -12,7 +12,7 @@ function listNumbers(raw, userId) {
 // Browsing history uses listNumbers. Only choosing a destination or reserving a box uses this filter.
 function availableNumbers(raw, userId) {
   return raw.prepare(`SELECT b.box_number FROM user_box_numbers b
-    WHERE b.user_id=? AND b.manual_shipped_at IS NULL
+    WHERE b.user_id=? AND b.manual_shipped_at IS NULL AND b.shipment_frozen=0
       AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.user_id=b.user_id AND s.box=b.box_number)
     ORDER BY b.box_number`).pluck().all(userId);
 }

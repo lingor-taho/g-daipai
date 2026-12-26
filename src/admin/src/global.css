@@ -25,6 +25,33 @@ body,
   gap: 8px;
 }
 
+.unshipped-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f32d2d;
+  color: #fff;
+  font: 600 12px/1 Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Leave space for the count alongside four lights and the expand button. */
+.yahoo-status-lights-row:has(.unshipped-count) .yahoo-status-lights-grid {
+  min-width: 0;
+  grid-template-columns: repeat(4, minmax(0, 28px));
+}
+
+.yahoo-status-lights-row:has(.unshipped-count) .yahoo-status-light {
+  width: 100%;
+}
+
 .yahoo-status-light,
 .yahoo-status-expand {
   display: inline-flex;

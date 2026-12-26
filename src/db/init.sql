@@ -404,6 +404,8 @@ CREATE INDEX IF NOT EXISTS idx_batch_task_queue_results ON batch_task_submission
 CREATE TABLE IF NOT EXISTS user_box_numbers (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   box_number INTEGER NOT NULL CHECK (box_number > 0),
+  manual_shipped_at TEXT,
+  shipment_frozen INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, box_number)
 );
 

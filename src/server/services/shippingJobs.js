@@ -27,6 +27,8 @@ function claim(db, ctx, now = Date.now()) {
         .get();
       if (!key) return null;
       const s = getShipment(db, null, key);
+      // Older workers always select tomorrow. Keep fixed-date labels queued until reload.
+      if (s.dispatch_date && !ctx.supportsDispatchDate) return null;
       const token = randomUUID();
       db.prepare(
         `UPDATE shipping_jobs SET stage='working',step='登录邮政',instance=?,account_id=?,token=?,expires=?
@@ -38,10 +40,9 @@ function claim(db, ctx, now = Date.now()) {
         claimToken: token,
         address: JSON.parse(s.address),
         method: s.method,
+        dispatchDate: s.dispatch_date,
         box: s.box,
-        items: itemsFor(db, key),
-        category: s.category,
-        paid: !!s.paid
+        items: itemsFor(db, key)
       };
     })
     .immediate();

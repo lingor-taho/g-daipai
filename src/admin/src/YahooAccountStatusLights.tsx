@@ -2,11 +2,15 @@ import { useState } from 'react';
 import { Popover } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
 
-export default function YahooAccountStatusLights({ accounts, inHeader = false }: { accounts: any[]; inHeader?: boolean }) {
+export default function YahooAccountStatusLights({ accounts, inHeader = false, unshippedCount = 0 }: {
+  accounts: any[];
+  inHeader?: boolean;
+  unshippedCount?: number;
+}) {
   const [expanded, setExpanded] = useState(false);
   // The API orders backups by priority; always keep the primary first.
   const ordered = [...accounts].sort((a, b) => Number(b.is_primary || 0) - Number(a.is_primary || 0));
-  if (!ordered.length) return null;
+  if (!ordered.length && !unshippedCount) return null;
 
   function renderLight(account: any) {
     const loggedIn = account.online && account.yahooLogin?.status === 'ok';
@@ -28,6 +32,11 @@ export default function YahooAccountStatusLights({ accounts, inHeader = false }:
         onClick={() => setExpanded(value => !value)}>
         <DownOutlined rotate={expanded ? 180 : 0} />
       </button>}
+      {unshippedCount > 0 && (
+        <span className="unshipped-count" role="status" aria-label="未发货单数量" title={`未发货单 · ${unshippedCount} 份`}>
+          {unshippedCount}
+        </span>
+      )}
     </div>
     {ordered.length > 4 && expanded && <div className="yahoo-status-lights-extra">
       <div className="yahoo-status-lights-grid">{ordered.slice(4).map(renderLight)}</div>

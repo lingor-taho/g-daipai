@@ -1189,7 +1189,7 @@ async function updatePaymentStatus(payload) {
 async function fetchYahooMessageJobs(allowPostage = true) {
   try {
     const preference = preferFleamarketNegotiation ? '&preferNegotiation=1' : '';
-    const shipping = allowPostage && globalThis.executePostage ? '&shipping=1' + (preferPostage ? '&preferShipping=1' : '') : '';
+    const shipping = allowPostage && globalThis.executePostage ? '&shipping=1&dispatchDate=1&postalDefaults=1' + (preferPostage ? '&preferShipping=1' : '') : '';
     const data = await yahooMessageApiJson('/api/plugin/yahoo-messages/jobs?limit=1&includeNegotiation=1&includePriceCheck=1' + preference + shipping);
     return Array.isArray(data.jobs) ? data.jobs : [];
   } catch (error) {
@@ -9316,7 +9316,15 @@ async function runYahooMessageJobs() {
     while (processed < 3) {
       if (await hasPendingManualVerification()) break;
       const jobs = await fetchYahooMessageJobs();
-      if (!jobs.length) break;
+      if (!jobs.length) {
+        // Only a full poll can end a batch. The nested Yahoo-only poll runs mid-label.
+        try {
+          await globalThis.closeIdlePostageTab?.();
+        } catch (error) {
+          logBackgroundIssue('[Shipping] Idle tab cleanup failed:', error);
+        }
+        break;
+      }
       for (const job of jobs) {
         if (job.jobType === 'shipping') {
           preferPostage = false;

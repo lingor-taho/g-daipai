@@ -40,7 +40,7 @@ function AddressBook({ options, request, run, refresh, choose }) {
         }}
       >
         <h3>{draft.id ? '修改' : '新增'}收货地址</h3>
-        <div className="ship-grid">
+        <div className="ship-grid ship-address-fields">
           {Object.entries(lines).map(([k, label]) => {
             const props = { value: draft[k] || '', onChange: (e) => setDraft({ ...draft, [k]: e.target.value }) };
             return (
@@ -126,18 +126,16 @@ function AddressBook({ options, request, run, refresh, choose }) {
   );
 }
 
-function Composer({ owner, request, run, done, bookOnly }) {
+function Composer({ owner, staff, request, run, done, bookOnly }) {
   const [options, setOptions] = useState();
   const [book, setBook] = useState(bookOnly);
   const [aid, setAid] = useState(0);
   const [method, setMethod] = useState('EMS');
   const [box, setBox] = useState('');
+  const [dispatchDate, setDispatchDate] = useState('');
   const [items, setItems] = useState([]);
   const [input, setInput] = useState(blankItem);
   const [editing, setEditing] = useState(-1);
-  const [category, setCategory] = useState('贈物');
-  const [paid, setPaid] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
   const [requestKey] = useState(
     () => globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(16).slice(2)
   );
@@ -145,6 +143,9 @@ function Composer({ owner, request, run, done, bookOnly }) {
   async function refresh(preferred) {
     const next = await request('/options');
     setOptions(next);
+    if (staff && next.dispatchDates) {
+      setDispatchDate((date) => next.dispatchDates.includes(date) ? date : next.dispatchDates[1]);
+    }
     setAid(preferred || next.addresses.find((a) => a.id === aid)?.id || next.addresses[0]?.id || 0);
     if (!next.addresses.length) setBook(true);
   }
@@ -161,7 +162,6 @@ function Composer({ owner, request, run, done, bookOnly }) {
     setItems(editing < 0 ? [...items, row] : items.map((i, n) => (n === editing ? row : i)));
     setInput(blankItem);
     setEditing(-1);
-    setConfirmed(false);
     name.current.focus();
   }
   if (book)
@@ -186,13 +186,14 @@ function Composer({ owner, request, run, done, bookOnly }) {
   async function submit() {
     if (!address) throw Error('请先选择地址');
     if (editing >= 0 || Object.values(input).some(Boolean)) throw Error('请先确认或清空正在输入的物品');
-    if (!items.length || !confirmed) throw Error('请填写物品并确认申报信息');
+    if (!items.length) throw Error('请添加申报物品');
     if (
       !window.confirm(
         '提交后将按本单资料生成邮政面单。\n' +
           address.name +
           ' · ' +
           method +
+          (staff && dispatchDate ? ' · 发货日期 ' + dispatchDate + '（日本时间）' : '') +
           ' · ' +
           count +
           ' 件 · ' +
@@ -208,16 +209,13 @@ function Composer({ owner, request, run, done, bookOnly }) {
         address,
         method,
         box: box ? Number(box) : null,
-        items,
-        category,
-        paid,
-        confirmed
+        ...(staff && dispatchDate ? { dispatchDate } : {}),
+        items
       });
     } catch (e) {
-      if (/已占用|地址已变更/.test(e.message)) {
+      if (/已占用|地址已变更|发货日期须/.test(e.message)) {
         await refresh();
         setBox('');
-        setConfirmed(false);
       }
       throw e;
     }
@@ -245,7 +243,7 @@ function Composer({ owner, request, run, done, bookOnly }) {
           {describe(address)}
         </p>
       )}
-      <div className="ship-grid">
+      <div className={staff ? 'ship-grid ship-dispatch' : 'ship-grid'}>
         <label>
           物流方式
           <select value={method} onChange={(e) => setMethod(e.target.value)}>
@@ -263,6 +261,18 @@ function Composer({ owner, request, run, done, bookOnly }) {
             ))}
           </select>
         </label>
+        {staff && options.dispatchDates && (
+          <label>
+            发货日期（日本时间）
+            <select value={dispatchDate} onChange={(e) => setDispatchDate(e.target.value)}>
+              {options.dispatchDates.map((date, i) => (
+                <option key={date} value={date}>
+                  {date}{i === 0 ? '（今天）' : i === 1 ? '（明天）' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       <h3>申报物品</h3>
       {items.map((i, n) => (
@@ -285,7 +295,6 @@ function Composer({ owner, request, run, done, bookOnly }) {
             disabled={editing >= 0}
             onClick={() => {
               setItems(items.filter((_, k) => k !== n));
-              setConfirmed(false);
             }}
           >
             删除
@@ -339,39 +348,6 @@ function Composer({ owner, request, run, done, bookOnly }) {
           </div>
         </>
       )}
-      <div className="ship-grid">
-        <label>
-          内容品种别
-          <select
-            value={category}
-            onChange={(e) => {
-              setCategory(e.target.value);
-              setConfirmed(false);
-            }}
-          >
-            <option value="贈物">赠物</option>
-            <option value="商品">商品</option>
-            <option value="その他">其他</option>
-          </select>
-        </label>
-        <label>
-          交易性质
-          <select
-            value={Number(paid)}
-            onChange={(e) => {
-              setPaid(!!Number(e.target.value));
-              setConfirmed(false);
-            }}
-          >
-            <option value="0">无偿</option>
-            <option value="1">有偿</option>
-          </select>
-        </label>
-      </div>
-      <label>
-        <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />{' '}
-        已核对申报信息，确认不含危险品，同意邮政在疑有危险品时开箱检查及按邮政页面注意事项生成面单。
-      </label>
       <div className="ship-bar">
         <button className="main" onClick={() => run(submit)}>
           确认创建
@@ -590,6 +566,7 @@ export default function ShippingPage({ staff = false, owner = '', back }) {
               <Composer
                 key={uid + screen}
                 owner={uid}
+                staff={staff}
                 request={request}
                 run={run}
                 done={done}
@@ -699,7 +676,10 @@ export default function ShippingPage({ staff = false, owner = '', back }) {
                           {r.address.phone}
                         </details>
                       </td>
-                      <td>{r.method}</td>
+                      <td>
+                        {r.method}
+                        {staff && r.dispatch_date && <small>发货日期 {r.dispatch_date}</small>}
+                      </td>
                       <td>{r.box && r.box + ' 号箱'}</td>
                       <td className="goods">
                         {r.items.map((i, n) => (

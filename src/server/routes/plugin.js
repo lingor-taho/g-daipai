@@ -3401,9 +3401,13 @@ router.post('/shipping/:id/pdf', shippingHttp.pdfBody, shippingHttp.endpoint(req
 
 router.get('/yahoo-messages/jobs', async (req, res) => {
   try {
-    const canShip = req.query.shipping === '1';
+    // Earlier workers require explicit category and payment fields and would overwrite postal defaults.
+    const canShip = req.query.shipping === '1' && req.query.postalDefaults === '1';
+    const claimShipment = () => shippingJobs.claim(db.raw, {
+      ...accountScope.context(), supportsDispatchDate: req.query.dispatchDate === '1'
+    });
     if (canShip && req.query.preferShipping === '1') {
-      const job = shippingJobs.claim(db.raw, accountScope.context());
+      const job = claimShipment();
       if (job) return res.json({success:true,jobs:[job]});
     }
     const includeNegotiation = req.query.includeNegotiation === '1';
@@ -3423,7 +3427,7 @@ router.get('/yahoo-messages/jobs', async (req, res) => {
       if (job) return res.json({ success: true, jobs: [job] });
     }
     if (canShip && !result.jobs.length && req.query.preferShipping !== '1') {
-      const job = shippingJobs.claim(db.raw, accountScope.context());
+      const job = claimShipment();
       if (job) return res.json({success:true,jobs:[job]});
     }
     res.json({ success: true, ...result });

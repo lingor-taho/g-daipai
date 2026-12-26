@@ -97,6 +97,7 @@ function FullAdminLayout() {
     .sort((a, b) => b.key.length - a.key.length)[0]?.key || '/tasks';
   const username = localStorage.getItem('username') || 'admin';
   const [yahooAccounts,setYahooAccounts]=useState<any[]>([]);
+  const [unshippedCount, setUnshippedCount] = useState(0);
   const [paymentAlert, setPaymentAlert] = useState('');
   const [productTypes, setProductTypes] = useState<Record<string,string>>({});
   const [confirmReceiptAlert, setConfirmReceiptAlert] = useState('');
@@ -124,6 +125,7 @@ function FullAdminLayout() {
         const flags = await fetchAdminJson('/api/admin/idle-flags');
         if (active) {
           setYahooAccounts(flags.accounts || []);
+          setUnshippedCount(flags.unshippedCount ?? 0);
           const nextChallenge = flags.captchaChallenge || null;
           setPaymentAlert(flags.paymentAlertMessage || '');
           setProductTypes(flags.productTypes || {});
@@ -137,6 +139,7 @@ function FullAdminLayout() {
       } catch {
         if (active) {
           setYahooAccounts([]);
+          setUnshippedCount(0);
           setPaymentAlert('');
           setConfirmReceiptAlert('');
           setCaptchaChallenge(null);
@@ -270,7 +273,7 @@ function FullAdminLayout() {
           >
             {!collapsed && (
               <div style={{ padding: '10px 16px', borderBottom: '1px dashed #d9d9d9', maxHeight: '30vh', overflowY: 'auto' }}>
-                <YahooAccountStatusLights accounts={yahooAccounts} />
+                <YahooAccountStatusLights accounts={yahooAccounts} unshippedCount={unshippedCount} />
               </div>
             )}
             <Menu

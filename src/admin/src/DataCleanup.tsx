@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Col,
   DatePicker,
   Descriptions,
@@ -23,30 +24,66 @@ import DatabaseBackupPage from './DatabaseBackup';
 
 function ShippingCleanup() {
   const [date, setDate] = useState('');
-  const [summary,setSummary] = useState('');
-  const [busy,setBusy] = useState(false);
-  async function run(execute:boolean) {
+  const [allInfo, setAllInfo] = useState(false);
+  const [summary, setSummary] = useState('');
+  const [busy, setBusy] = useState(false);
+  const target = allInfo ? '份发货单及其 PDF' : '份 PDF';
+  async function run(execute: boolean) {
     setBusy(true);
     try {
-      const result = await fetchAdminJson('/api/admin/shipping/cleanup',{
-        method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({date,execute})
+      const result = await fetchAdminJson('/api/admin/shipping/cleanup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date, execute, allInfo })
       });
-      const info = `共 ${result.count} 条，${(result.bytes/1048576).toFixed(2)} MB，缺失 ${result.missing}，失败 ${result.failed}`;
-      setSummary((execute?'清理完成 · ':'预览 · ')+info);
+      const info = `${result.count} ${target}，${(result.bytes / 1048576).toFixed(2)} MB，文件缺失 ${result.missing}，失败 ${result.failed}`;
+      setSummary((execute ? '清理完成 · ' : '预览 · ') + info);
       if (!execute) return result.count;
-    } catch (e:any) { message.error(e.message); }
-    finally { setBusy(false); }
+      setAllInfo(false);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setBusy(false);
+    }
   }
-  return <Card title="发货单 PDF 清理"><Space direction="vertical" size="large">
-    <Alert type="warning" showIcon message="只清理所选日期零点以前已发货的 PDF。保留发货记录、单号及箱号占用。"/>
-    <DatePicker disabled={busy} onChange={d=>{setSummary('');setDate(d?.format('YYYY-MM-DD')||'');}}/>
-    <Space><Button disabled={!date||busy} onClick={()=>run(false)}>预览数量</Button>
-      <Button danger disabled={!date||busy} onClick={async()=>{
-        const n=await run(false);
-        if(n) Modal.confirm({title:`清理 ${date} 之前已发货的 ${n} 条 PDF？`,content:'文件删除后不可恢复。',okText:'确认清理',cancelText:'取消',onOk:()=>run(true)});
-      }}>确认清理</Button></Space>
-    {summary}
-  </Space></Card>;
+  async function confirmCleanup() {
+    const n = await run(false);
+    if (!n) return;
+    Modal.confirm({
+      title: `清理 ${date} 之前已发货的 ${n} ${target}？`,
+      content: allInfo
+        ? '发货单、收件信息副本、申报明细、任务、物流单号和 PDF 将永久删除。已发货箱号仍然冻结。'
+        : 'PDF 删除后不可恢复。发货记录、物流单号及箱号占用均保留。',
+      okText: '确认清理',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => run(true)
+    });
+  }
+  return (
+    <Card title="发货单 PDF 清理">
+      <Space direction="vertical" size="large">
+        <Alert type={allInfo ? 'error' : 'warning'} showIcon message={allInfo
+          ? '清理所选日期零点以前已发货的全部发货单及 PDF，包括已清过 PDF 的发货单。已发货箱号仍然冻结。'
+          : '只清理所选日期零点以前已发货的 PDF。保留发货记录、单号及箱号占用。'} />
+        <Space wrap>
+          <DatePicker placeholder="选择截止日期" disabled={busy} onChange={d => {
+            setSummary('');
+            setDate(d?.format('YYYY-MM-DD') || '');
+          }} />
+          <Checkbox checked={allInfo} disabled={busy} onChange={e => {
+            setSummary('');
+            setAllInfo(e.target.checked);
+          }}>清除发货单所有信息（含 PDF）</Checkbox>
+        </Space>
+        <Space>
+          <Button disabled={!date || busy} onClick={() => run(false)}>预览数量</Button>
+          <Button danger disabled={!date || busy} onClick={confirmCleanup}>确认清理</Button>
+        </Space>
+        {summary}
+      </Space>
+    </Card>
+  );
 }
 
 function formatDateTime(value: string | null | undefined) {

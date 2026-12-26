@@ -461,7 +461,9 @@ CREATE TABLE IF NOT EXISTS receipt_box_candidates (
 `);
 db.transaction(() => {
   ensureColumn('user_box_numbers', 'manual_shipped_at', 'TEXT');
+  ensureColumn('user_box_numbers', 'shipment_frozen', 'INTEGER NOT NULL DEFAULT 0');
   require('../services/shipping').ensureSchema(db);
+  ensureColumn('shipments', 'dispatch_date', 'TEXT');
 }).immediate();
 function decorateAccount(row) {
   if(!row || !row.account_id) return row;

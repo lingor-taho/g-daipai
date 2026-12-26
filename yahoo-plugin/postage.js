@@ -1,3 +1,53 @@
+// Run only known site commands in MAIN, without the shipment or claim token.
+function openPostageSender() {
+  if (!/^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//.test(location.href))
+    return { error: '邮政页面地址异常' };
+  const links = Array.from(document.querySelectorAll('table.servicetable_spc a')).filter((link) => {
+    const img = link.querySelector('img[alt="送り状作成"]');
+    return img?.getClientRects().length && getComputedStyle(img).visibility === 'visible';
+  });
+  if (links.length !== 1) return { error: '未找到唯一的「送り状作成」菜单链接' };
+  const link = links[0];
+  const command = /^\s*submitCommand\(\s*(['"])onlineS\1\s*\)\s*;?\s*$/;
+  const handler = link.getAttribute('onclick');
+  const href = (link.getAttribute('href') || '').trim();
+  const script = href.match(/^javascript:([\s\S]+)$/i)?.[1];
+  // An onclick and an active href could submit the form twice.
+  if (!command.test(handler || script) || (handler && href && href !== '#'))
+    return { error: '「送り状作成」菜单指令不匹配，已停止' };
+  if (typeof window.submitCommand !== 'function') return { error: '邮政菜单脚本未加载，请刷新后重试' };
+  try {
+    if (handler) link.click();
+    else window.submitCommand('onlineS');
+    return 'ok';
+  } catch {
+    return { error: '邮政页面执行「送り状作成」指令失败' };
+  }
+}
+
+// Both the pager and the address form have a 次へ button. Only the latter
+// calls selAddr(). Recheck the selection after the radio's change event.
+function advancePostageRecipient(selectedId) {
+  if (!/^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//.test(location.href))
+    return { error: '邮政页面地址异常' };
+  const selected = document.querySelectorAll('input[type=radio][name=sel]:checked');
+  if (!selectedId || selected.length !== 1 || selected[0].value !== selectedId || selected[0].disabled)
+    return { error: '邮政收件地址选中状态已变化，已停止' };
+  const buttons = Array.from(document.querySelectorAll('input[type=button][onclick]')).filter((el) =>
+    el.value.trim() === '次へ' && /^\s*selAddr\(\s*\)\s*;?\s*$/.test(el.getAttribute('onclick')) &&
+    el.getClientRects().length && getComputedStyle(el).visibility === 'visible'
+  );
+  if (buttons.length !== 1 || buttons[0].disabled || buttons[0].form !== selected[0].form)
+    return { error: '未找到唯一可用的收件地址「次へ」按钮' };
+  if (typeof window.selAddr !== 'function') return { error: '邮政收件地址脚本 selAddr 未加载' };
+  try {
+    window.selAddr();
+    return 'ok';
+  } catch {
+    return { error: '邮政执行收件地址「次へ」时出错，请检查页面提示' };
+  }
+}
+
 // Runs in the isolated extension world on the task's own Japan Post tab.
 // Return null while waiting. After a click the worker advances to a different
 // check, so a slow navigation cannot repeat a registration.
@@ -91,13 +141,80 @@ async function postagePage(action, job, param) {
   if (action === 'menu') {
     if (redir) return 'busy';
     if (button('新しく作成する')) return 'fresh';
-    if (nodes('input[type=password]').length && button('ログイン')) return 'login';
+    if (nodes('form#M010000 input[type=password][name="loginBean.pw"]').length) {
+      if (param === 'login') {
+        const receipt = document.querySelector('form#M010000 a[data-postage-login]')?.dataset.postageLogin;
+        if (receipt === 'armed') return 'missed';
+        if (!receipt) return fail('邮政登录后返回了登录页，请检查页面上的登录提示');
+      }
+      return 'login';
+    }
     if (button('送り状作成')) return 'ready';
     return null;
   }
+  if (action === 'loginLanguage' || action === 'loginJapanese' || action === 'loginTarget') {
+    const form = document.querySelector('form#M010000');
+    if (!form || !nodes('input[type=password][name="loginBean.pw"]', form).length) return null;
+    // onchange sets request_locale immediately. Wait for the replacement form
+    // before trusting the selected language or clicking the login link.
+    if (form.dataset.postageSwitching) return null;
+    const locale = form.querySelector('select[name="localeSel"]');
+    if (locale && locale.value !== 'ja') {
+      if (action !== 'loginLanguage') return null;
+      if (locale.disabled || !locale.querySelector('option[value="ja"]:not(:disabled)'))
+        return fail('邮政登录页无法选择日语，请检查语言选项');
+      form.dataset.postageSwitching = '1';
+      locale.value = 'ja';
+      locale.dispatchEvent(new Event('change', { bubbles: true }));
+      return 'switching';
+    }
+    if (action === 'loginJapanese') return locale?.value === 'ja' ? 'ja' : null;
+    if (action === 'loginLanguage') return 'ja';
+    // The image label varies by locale. Registration links use different commands.
+    const links = nodes('a[href]', form).filter((link) => {
+      const href = link.getAttribute('href');
+      return /^\s*javascript:/i.test(href) && /\bsubmitCommand\(\s*['"]login['"]\s*\)\s*;?\s*$/.test(href);
+    });
+    if (!links.length) return null;
+    if (links.length > 1) return fail('检测到多个邮政登录按钮，已停止点击，请核对登录页面');
+    const link = links[0];
+    if (param === 'missed' && link.dataset.postageLogin !== 'armed')
+      return fail('邮政登录页面已变化，已停止重复点击');
+    // Chrome may paint autofilled fields before exposing text to the document.
+    // Check readiness locally; never return field contents or lengths.
+    const filled = el => {
+      if (!(el instanceof HTMLInputElement) || el.disabled) return false;
+      if (el.matches(':autofill')) return true;
+      // Use native presence validation without reading either credential.
+      const required = el.required;
+      try {
+        el.required = true;
+        return !el.validity.valueMissing;
+      } finally {
+        el.required = required;
+      }
+    };
+    if (!filled(form.elements.namedItem('loginBean.id')) || !filled(form.elements.namedItem('loginBean.pw')))
+      return 'waitingForAutofill';
+    const image = nodes('img', link)[0];
+    if (!image) return null;
+    image.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    const rect = image.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    if (!link.contains(document.elementFromPoint(x, y))) return null;
+    if (!link.dataset.postageLogin) {
+      link.dataset.postageLogin = 'armed';
+      link.addEventListener('click', () => { link.dataset.postageLogin = 'clicked'; }, { capture: true, once: true });
+    }
+    return { x, y };
+  }
   if (action === 'click') return click(button(param));
-  if (action === 'sender') {
-    if (!body.includes('ご依頼主を選択') || recipient) return null;
+  if (action === 'senderReady' || action === 'sender') {
+    if (redir) return fail('邮政网站繁忙，未进入寄件人页面');
+    if (nodes('form#M010000 input[type=password]').length) return fail('邮政已返回登录页，请检查登录状态');
+    if (recipient || (!body.includes('ご依頼主を選択') && !nodes('img[alt*="ご依頼主を選択"]').length)) return null;
+    if (action === 'senderReady') return 'ok';
     const selected = nodes('input[type=radio]:checked');
     if (selected.length !== 1 || !text(selected[0].closest('tr')).includes('既定')) return fail('未确认默认寄件人');
     return next();
@@ -115,45 +232,76 @@ async function postagePage(action, job, param) {
   }
   if (action === 'results') {
     if (!recipient) return null;
-    const search = button('検索');
-    if (!search || !fields(search.closest('table')).some((e) => e.value.trim() === a.name)) return null;
+    const searchTable = button('検索')?.closest('table');
+    if (!searchTable) return null;
+    const keyword = searchTable.querySelector('input[name="addrSearchBean.keyWord"]');
+    // The input value changes before navigation. The server echoes the submitted
+    // keyword in the value attribute on the results page.
+    if (keyword) {
+      const category = searchTable.querySelector('select[name="addrSearchBean.findCat"]');
+      if (category?.value !== 'NAME' || keyword.value.trim() !== a.name || keyword.defaultValue.trim() !== a.name)
+        return null;
+    } else if (!fields(searchTable).some((e) => e.value.trim() === a.name)) return null;
     const records = rows.filter((r) => r.cells.length >= 3 && r.cells[0].querySelector('input[type=radio]'));
-    const exact = records.filter((r) => r.cells[1].innerText.trim() === a.name);
-    const range = body.match(/(\d+)[-~〜](\d+)\/(\d+)件/);
-    if (!records.length && !/(?:^|[^0-9])0件|該当.*ありません|見つかりません|該当.*なし/.test(body)) return null;
-    if (range && Number(range[2]) - Number(range[1]) + 1 !== records.length && records.length) return null;
-    const more = range && +range[2] < +range[3];
+    if (
+      param?.afterDelete &&
+      records.some((r) => r.cells[0].querySelector('input[type=radio]').value === param.afterDelete)
+    )
+      return fail('删除后原记录仍在邮政地址簿，请核对');
+    const exact = records.filter((r) => r.cells[1].textContent.trim() === a.name);
+    // Pagination belongs to the unfiltered address book. Only act on this name search.
+    if (!records.length) {
+      // M060400 omits the count and message entirely for an empty address book search.
+      const emptyTable = keyword && nodes('table.border').some((table) => {
+        if (table.rows.length !== 1) return false;
+        const cells = table.rows[0].cells;
+        return ['選択', '氏名', '住所'].every((label, i) =>
+          cells[i]?.tagName === 'TH' && text(cells[i]) === label
+        );
+      });
+      if (!emptyTable && !/(?:^|[^0-9])0件|該当.*ありません|見つかりません|該当.*なし/.test(body)) return null;
+      if (param === 'choose') return fail('新增后未搜索到收件人，请核对邮政地址簿');
+      return click(recipient) === 'ok' ? 'add' : null;
+    }
     if (param === 'choose') {
-      if (exact.length !== 1 || more) return fail('新增收件人未能唯一匹配');
-      const row = exact[0];
-      const address = text(row.cells[2]);
-      if (![a.line1, a.line2, a.line3].filter(Boolean).every((v) => address.includes(clean(v))))
-        return fail('收件人地址与本单不符');
-      const input = row.cells[0].querySelector('input[type=radio]');
-      input.click();
+      if (exact.length !== 1) return fail('新增收件人未能唯一匹配');
+      // Japan Post truncates the address column. Only the full name identifies the row.
+      const input = exact[0].cells[0].querySelector('input[type=radio][name=sel]');
+      if (!input || input.disabled || !input.getAttribute('value')) return fail('收件地址选项不可用');
+      if (!input.checked) input.click();
       if (!input.checked) return fail('收件人选择失败');
-      const result = next();
-      return result === 'ok' ? 'chosen' : result;
+      return { selectedId: input.value };
     }
-    if (exact.length) {
-      const del = button('削除', exact[0]);
-      if (!del) return fail('无法识别同名记录删除按钮');
+    for (const row of exact) {
+      const del = button('削除', row);
+      if (!del) continue;
+      const id = row.cells[0].querySelector('input[type=radio][name=sel]')?.value || '';
       click(del);
-      return 'deleted';
+      return { deleting: id };
     }
-    if (more) {
-      const page = button(String(Math.floor(+range[2] / records.length) + 1));
-      if (!page) return fail('地址搜索结果有多页，未能安全翻页');
-      click(page);
-      return 'page';
-    }
-    click(recipient);
-    return 'add';
+    return click(recipient) === 'ok' ? 'add' : null;
   }
   if (action === 'deleteDialog') {
+    // M060400 shows a separate confirmation page before returning to the list.
+    const confirmation = /お届け先の削除|以下のお届け先を削除します/.test(body) ||
+      nodes('img[alt*="お届け先の削除"]').length;
+    if (!recipient && confirmation) {
+      const names = rows.filter((r) => r.cells.length > 1 && text(r.cells[0]) === 'お名前');
+      if (names.length !== 1 || names[0].cells[1].textContent.trim() !== a.name)
+        return fail('邮政删除确认页姓名与本单不符，已停止删除');
+      // The list uses del. The detail page uses update for deletion and back for cancellation.
+      const box = names[0].closest('.boxMain');
+      const confirm = box && button('削除', box);
+      if (!confirm) return fail('未找到唯一的邮政删除确认按钮');
+      if (!/^\s*submitCommand\(\s*(['"])update\1\s*\)\s*;?\s*$/.test(confirm.getAttribute('onclick')))
+        return fail('邮政删除确认按钮指令不符，已停止删除');
+      return click(confirm);
+    }
     const dialog = nodes('[role=dialog],.ui-dialog,.modal').find((d) => /削除/.test(text(d)));
     if (dialog) return click(button(/^(OK|はい|削除する)$/, dialog));
     if (!recipient && /削除.*(ますか|よろしい)/.test(body)) return click(button(/^(はい|削除する|OK)$/));
+    // A slow transition may still show the row we just clicked.
+    if (recipient && param && nodes('input[type=radio][name=sel]').some((el) => el.value === param)) return null;
     return recipient ? 'list' : null;
   }
   if (action === 'address') {
@@ -191,12 +339,35 @@ async function postagePage(action, job, param) {
       return null;
     return click(button(/^(登録する|登録|追加|追加する|確定|お届け先を登録する)$/));
   }
-  if (action === 'type') {
-    if (!body.includes('発送種別の選択')) return null;
+  if (action === 'typeReady' || action === 'type') {
+    if (redir) return fail('邮政网站繁忙，未进入物流方式页面');
+    if (nodes('form#M010000 input[type=password]').length) return fail('邮政已返回登录页，请检查登录状态');
+    const error = nodes('.errorMessage').find((el) => text(el));
+    if (error) return fail('邮政收件地址错误：' + error.innerText.trim().slice(0, 140));
+    if (recipient || !body.includes('発送種別の選択')) return null;
+    if (action === 'typeReady') return 'ok';
     const kind = job.method === 'EMS' ? /^EMS\(物品\)/ : '国際小包';
     return click(button(kind));
   }
   if (action === 'transport') return click(button(job.method === '航空' ? '航空便' : '船便'));
+  // Each itemAdd2 can reload the form and clear the declaration. Ignore the
+  // hidden __checkbox_ShippingBean.danger field and unrelated checkboxes.
+  function confirmDanger() {
+    const boxes = nodes('input[type=checkbox][name="ShippingBean.danger"]');
+    if (boxes.length !== 1 || boxes[0].matches(':disabled')) return false;
+    const box = boxes[0];
+    if (!box.checked) box.click();
+    return box.isConnected && box.checked && !box.matches(':disabled');
+  }
+  if (['item', 'itemSaved', 'declaration', 'date'].includes(action)) {
+    const error = nodes('.errorMessage').find((el) => text(el));
+    if (error) {
+      const item = Number.isInteger(param) && job.items[param];
+      if (item && /より具体的な品名/.test(text(error)))
+        return fail('第' + (param + 1) + '件「' + item.name + '」需要更具体的英文品名，请按实际物品修改');
+      return fail('邮政填写错误：' + error.innerText.trim().slice(0, 140));
+    }
+  }
   const added = rows.filter((r) => button('編集', r) && button('削除', r) && r.cells.length > 1);
   if (action === 'item') {
     const ok = button('確定');
@@ -211,6 +382,7 @@ async function postagePage(action, job, param) {
     set(field(/内容品名/), item.name);
     set(field(/単価/), item.price);
     set(field(/個数/), item.qty);
+    if (!confirmDanger()) return fail('危险品确认框未勾选，已停止提交物品');
     return click(ok);
   }
   if (action === 'itemSaved') {
@@ -223,17 +395,9 @@ async function postagePage(action, job, param) {
     return 'ok';
   }
   if (action === 'declaration') {
-    const type = rowFor(/^内容品種別/);
-    if (!type || added.length !== job.items.length) return null;
-    if (!select(nodes('select', type)[0], (t) => t === job.category)) return fail('申报种别未匹配');
-    const boxes = nodes('input[type=checkbox]').filter(
-      (e) =>
-        /危険物/.test(text(e.closest('label') || e.parentElement)) ||
-        /危険物/.test(text(e.parentElement.parentElement))
-    );
-    if (boxes.length !== 1) return fail('未确认危险品声明栏');
-    if (!boxes[0].checked) boxes[0].click();
-    return boxes[0].checked && next();
+    if (added.length !== job.items.length) return null;
+    if (!confirmDanger()) return fail('危险品确认框未勾选，已停止进入下一步');
+    return next();
   }
   if (action === 'date') {
     const row = rowFor(/^発送予定日/);
@@ -249,13 +413,13 @@ async function postagePage(action, job, param) {
             .join('/') === param
       )
     )
-      return fail('未找到日本时间明天的发货日期');
+      return fail('邮政页面无法选择发货日期 ' + param + '，请核对');
     if (job.method !== 'EMS' && !radio(/^取扱方法/, '返送')) return null;
     return 'ok';
   }
   if (action === 'returnRoute') return radio(/^輸送種別/, '最も経済的な線路') ? 'ok' : null;
   if (action === 'dispatch') {
-    if (!radio(/^有償\/無償/, job.paid ? '有償' : '無償')) return null;
+    if (!rowFor(/^発送予定日/)) return null;
     return next();
   }
   if (action === 'verify' || action === 'register') {
@@ -277,12 +441,7 @@ async function postagePage(action, job, param) {
       job.method === 'EMS'
         ? ['EMS(物品)']
         : ['国際小包', job.method === '航空' ? '航空便' : '船便', '返送', '最も経済的な線路'];
-    if (
-      !expected.every((v) => body.includes(v)) ||
-      !body.includes(job.category) ||
-      valueOf(/^有償\/無償/) !== (job.paid ? '有償' : '無償')
-    )
-      return fail('确认页运输方式或申报种别不符');
+    if (!expected.every((v) => body.includes(v))) return fail('确认页运输方式不符');
     const date = valueOf(/^発送予定日/).match(/(\d{4})\/(\d+)\/(\d+)/);
     if (!date || date.slice(1).map(Number).join('/') !== param) return fail('确认页日期不符');
     const goods = rows.filter((r) => r.cells.length >= 3 && /^[0-9,]+JPY$/.test(text(r.cells[r.cells.length - 2])));
@@ -344,6 +503,14 @@ function postageTomorrow(now = Date.now()) {
   return [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()].join('/');
 }
 
+function postageDispatchDate(selected, now = Date.now()) {
+  if (selected == null) return postageTomorrow(now);
+  const today = new Date(now + 9 * 3600000).toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(selected) || selected < today)
+    throw Error('指定发货日期 ' + selected + ' 已过期或无效，请核对后重新建单');
+  return selected.split('-').map(Number).join('/');
+}
+
 // Capture the original response before Chrome hands the embedded file to its PDF viewer.
 async function watchPostageTab(tabId) {
   const target = { tabId };
@@ -353,6 +520,31 @@ async function watchPostageTab(tabId) {
   const listener = async (source, method, data) => {
     if (source.tabId !== tabId) return;
     try {
+      // selAddr() blocks on a native EMS coverage notice for some destinations.
+      if (
+        method === 'Page.javascriptDialogOpening' &&
+        state.advancingRecipient &&
+        (data.type === 'alert' || data.type === 'confirm') &&
+        /^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\/M060[048]00\.do(?:[?#]|$)/.test(data.url) &&
+        /^選択された国・地域は[、,]?EMSの取扱地域が限られますので[、,]?事前にご確認ください[。.]?(?:取扱地域:?.*)?$/.test(
+          data.message.normalize('NFKC').replace(/\s/g, '')
+        )
+      ) {
+        await send('Page.handleJavaScriptDialog', { accept: true });
+        return;
+      }
+      // Dismiss only the known validation alert so the field-level message can be read.
+      if (
+        method === 'Page.javascriptDialogOpening' &&
+        state.enteringItems &&
+        data.type === 'alert' &&
+        /^内容にエラーがあります[。！!]?$/.test(data.message.trim()) &&
+        /^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\/M060[48]00\.do(?:[?#]|$)/.test(data.url)
+      ) {
+        state.itemInputError = true;
+        await send('Page.handleJavaScriptDialog', { accept: true });
+        return;
+      }
       if (
         method === 'Page.javascriptDialogOpening' &&
         state.allowDelete &&
@@ -388,13 +580,38 @@ async function watchPostageTab(tabId) {
     };
     chrome.debugger.onEvent.addListener(listener);
     await send('Page.enable');
-    await send('Network.enable', { maxResourceBufferSize: 22000000, maxTotalBufferSize: 30000000 });
-    await send('Network.setCacheDisabled', { cacheDisabled: true });
+    // Use the existing task tab session. A DOM click does not supply a browser
+    // gesture for Chrome's saved credentials. Never read or copy form values.
+    state.clickLogin = async ({ x, y }) => {
+      const point = { x, y, button: 'left', clickCount: 1 };
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+      await send('Input.dispatchMouseEvent', { ...point, type: 'mousePressed', buttons: 1 });
+      await send('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', buttons: 0 });
+    };
   } catch {
     await state.close();
     state.close = async () => {};
+    return state;
+  }
+  try {
+    await send('Network.enable', { maxResourceBufferSize: 22000000, maxTotalBufferSize: 30000000 });
+    await send('Network.setCacheDisabled', { cacheDisabled: true });
+  } catch {
+    // PDF capture is optional. Keep the session for login and delete dialogs.
   }
   return state;
+}
+
+// Only a tab created by this worker is recorded here. Never look up tabs by URL.
+async function closeIdlePostageTab() {
+  const { shippingTab: id } = await chrome.storage.session.get('shippingTab');
+  if (!Number.isInteger(id)) return;
+  const tab = await chrome.tabs.get(id).catch(() => null);
+  const postal = /^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//;
+  if (tab && postal.test(tab.url) && (!tab.pendingUrl || postal.test(tab.pendingUrl))) {
+    await chrome.tabs.remove(id);
+  }
+  await chrome.storage.session.remove('shippingTab');
 }
 
 async function executePostage(job, api, serviceYahooQueue) {
@@ -404,6 +621,7 @@ async function executePostage(job, api, serviceYahooQueue) {
     watch,
     heartbeat,
     invalid = false,
+    registrationStarted = false,
     complete = false,
     step = '登录邮政';
   const status = (action, extra = {}) =>
@@ -419,6 +637,7 @@ async function executePostage(job, api, serviceYahooQueue) {
   let nextPoll = Date.now() + 4000;
   async function page(action, param = null, timeout = 45000) {
     let deadline = Date.now() + timeout;
+    let waitingForAutofill = false;
     while (Date.now() < deadline) {
       if (invalid) throw Error('任务已撤销或连接中断');
       if (serviceYahooQueue && Date.now() >= nextPoll && action !== 'register' && action !== 'deleteDialog') {
@@ -439,13 +658,13 @@ async function executePostage(job, api, serviceYahooQueue) {
       if (!/^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//.test(state.url))
         throw Error('邮政页面已离开');
       if (['results', 'address', 'register'].includes(action)) await status('heartbeat');
+      let script = { func: postagePage, args: [action, form, param] };
+      if (action === 'openSender') script = { world: 'MAIN', func: openPostageSender, args: [] };
+      if (action === 'advanceRecipient')
+        script = { world: 'MAIN', func: advancePostageRecipient, args: [param] };
       let timer;
       const result = await Promise.race([
-        chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: postagePage,
-          args: [action, form, param]
-        }),
+        chrome.scripting.executeScript({ target: { tabId: tab.id }, ...script }),
         new Promise((_, reject) => {
           timer = setTimeout(
             () => reject(Error('邮政网页无响应，请检查浏览器弹窗')),
@@ -456,28 +675,53 @@ async function executePostage(job, api, serviceYahooQueue) {
       if (result[0]?.result === undefined) throw Error('页面执行中断，请核对 ' + step);
       const value = result[0]?.result;
       if (value?.error) throw Error(value.error);
-      if (value) {
-        if (action !== 'pdf') await wait(360);
+      if (watch.itemInputError && (action === 'itemSaved' || action === 'date'))
+        throw Error('邮政提示申报内容有误，请检查物品页面的红字提示');
+      waitingForAutofill = action === 'loginTarget' && value === 'waitingForAutofill';
+      if (value && !waitingForAutofill && !(action === 'menu' && value === param)) {
+        if (action !== 'pdf' && action !== 'loginTarget') await wait(360);
         return value;
       }
       await wait(450);
     }
+    if (action === 'loginJapanese') throw Error('切换日语后未等到日文登录页，请检查邮政页面');
+    if (waitingForAutofill) throw Error('未检测到邮政邮箱和密码都已填好，请检查 Chrome 自动填充');
+    if (action === 'loginTarget') throw Error('未找到可点击的邮政登录按钮，请检查页面加载和遮挡情况');
+    if (action === 'senderReady') throw Error('执行「送り状作成」后未检测到寄件人选择页，请检查邮政页面提示');
+    if (action === 'typeReady') throw Error('执行收件地址「次へ」后未进入物流方式页，请检查邮政页面提示');
+    if (action === 'menu' && param === 'login')
+      throw Error('点击登录后未进入邮政菜单，请检查网络、登录提示及浏览器弹窗');
     throw Error('页面等待超时，请核对 ' + step + ' (' + action + ')');
   }
   async function menu() {
-    const handled = new Set();
+    let previous = null;
+    let loginClicks = 0;
     for (let i = 0; i < 6; i++) {
-      const state = await page('menu');
+      const state = await page('menu', previous, previous === 'login' ? 75000 : 45000);
       if (state === 'ready') return;
-      if (state === 'busy') await wait(10000);
-      else if (handled.has(state)) throw Error('请检查登录状态及浏览器提示');
-      handled.add(state);
-      await page('click', { busy: 'ログインページへ戻る', login: 'ログイン', fresh: '新しく作成する' }[state]);
+      if (state === 'login' || state === 'missed') {
+        if (state === 'login' && loginClicks) throw Error('邮政再次要求登录，请核对账号及页面提示');
+        if (loginClicks >= 2) throw Error('邮政登录按钮未收到点击，请检查页面是否被遮挡');
+        if (!watch.clickLogin) throw Error('无法控制邮政标签页，请检查插件调试权限或关闭该页开发者工具');
+        if (state === 'login' && await page('loginLanguage') === 'switching') await page('loginJapanese', null, 60000);
+        const point = await page('loginTarget', state, 30000);
+        if (invalid) throw Error('任务已撤销或连接中断');
+        loginClicks++;
+        await watch.clickLogin(point).catch(() => {
+          throw Error('邮政登录点击中断，请检查浏览器及邮政标签页');
+        });
+      } else {
+        if (state === 'busy') await wait(10000);
+        await page('click', state === 'busy' ? 'ログインページへ戻る' : '新しく作成する');
+      }
+      previous = state === 'missed' ? 'login' : state;
       await wait(800);
     }
     throw Error('邮政网站繁忙，请稍后重试');
   }
   try {
+    // Reject an expired date before touching the postal address book.
+    if (job.dispatchDate != null) postageDispatchDate(job.dispatchDate);
     await progress(step);
     heartbeat = setInterval(
       () =>
@@ -488,43 +732,59 @@ async function executePostage(job, api, serviceYahooQueue) {
     );
     const prior = (await chrome.storage.session.get('shippingTab')).shippingTab;
     const last = prior && (await chrome.tabs.get(prior).catch(() => null));
-    if (last && /^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\/M010100\.do/.test(last.url))
+    if (last && !last.pendingUrl && /^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\/M010100\.do/.test(last.url)) {
       tab = last;
-    else
+      await chrome.storage.session.remove('shippingTab');
+    } else {
+      if (prior) await closeIdlePostageTab();
       tab = await chrome.tabs.create({
-        url: 'https://www.int-mypage.post.japanpost.jp/mypage/M010000.do',
+        url: 'https://www.int-mypage.post.japanpost.jp/mypage/M010000.do?request_locale=ja',
         active: false
       });
-    await chrome.storage.session.remove('shippingTab');
+    }
     watch = await watchPostageTab(tab.id);
     await menu();
-    await page('click', '送り状作成');
+    await progress('打开送り状作成');
+    await page('openSender');
+    await page('senderReady');
     await progress('默认寄件人');
     await page('sender');
     await progress('核对邮政地址簿');
     await page('search');
+    let afterDelete = '';
     for (let i = 0; ; i++) {
       if (i >= 100) throw Error('请人工核对重名地址');
       await status('heartbeat');
       watch.allowDelete = true;
-      const result = await page('results', 'clean');
-      if (result === 'deleted') {
-        await page('deleteDialog');
-        watch.allowDelete = false;
-        await page('search');
-      } else {
-        watch.allowDelete = false;
+      try {
+        const result = await page('results', afterDelete ? { afterDelete } : 'clean');
         if (result === 'add') break;
+        if (typeof result.deleting !== 'string') throw Error('邮政地址簿返回结果异常');
+        afterDelete = result.deleting;
+        await progress('确认删除同名地址');
+        await page('deleteDialog', afterDelete);
+      } finally {
+        watch.allowDelete = false;
       }
+      await progress('核对邮政地址簿');
     }
     await progress('新增收货地址');
     await page('address');
     await page('addressConfirm');
+    await progress('确认收件地址');
     await page('search');
-    await page('results', 'choose');
+    watch.advancingRecipient = true;
+    try {
+      const { selectedId } = await page('results', 'choose');
+      await page('advanceRecipient', selectedId);
+      await page('typeReady');
+    } finally {
+      watch.advancingRecipient = false;
+    }
     await progress('选择物流方式');
     await page('type');
     if (job.method !== 'EMS') await page('transport');
+    watch.enteringItems = true;
     for (let i = 0; i < job.items.length; i++) {
       await progress('申报物品 ' + (i + 1) + '/' + job.items.length);
       await page('item', i);
@@ -532,14 +792,17 @@ async function executePostage(job, api, serviceYahooQueue) {
     }
     await page('declaration');
     await progress('填写发货日期');
-    const date = postageTomorrow();
+    const date = postageDispatchDate(job.dispatchDate);
     await page('date', date);
+    watch.enteringItems = false;
     if (job.method !== 'EMS') await page('returnRoute');
     await page('dispatch');
     await progress('核对确认页');
     await page('verify', date);
+    if (job.dispatchDate != null) postageDispatchDate(job.dispatchDate);
     step = '提交邮政登记';
     await status('submit');
+    registrationStarted = true;
     await page('register', date);
     await page('registered', null, 90000);
     step = '准备打印';
@@ -574,14 +837,18 @@ async function executePostage(job, api, serviceYahooQueue) {
     clearInterval(heartbeat);
     await page('click', '印刷終了');
     await menu();
-    await chrome.storage.session.set({ shippingTab: tab.id });
   } catch (e) {
     if (!complete) await status('failed', { error: e.message }).catch(() => {});
     console.warn('[Shipping]', shipmentId, step, complete ? '面单已保存，需重新登录' : '已暂停，请在后台核对');
   } finally {
     clearInterval(heartbeat);
     if (watch) await watch.close();
+    // An uncertain registration or an unsaved PDF may need manual recovery.
+    if (tab && (complete || !registrationStarted))
+      await chrome.storage.session.set({ shippingTab: tab.id });
   }
 }
 globalThis.executePostage = executePostage;
-if (typeof module !== 'undefined') module.exports = { postagePage, postageTomorrow, executePostage };
+globalThis.closeIdlePostageTab = closeIdlePostageTab;
+if (typeof module !== 'undefined')
+  module.exports = { openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate, executePostage };

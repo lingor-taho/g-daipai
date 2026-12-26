@@ -52,13 +52,15 @@ function router(staff) {
       '/cleanup',
       endpoint((req) => {
         check(req.user.role === 'admin', '仅管理员可清理', 403);
-        return files.cleanup(db, req.body.date, req.body.execute === true);
+        const { date, execute, allInfo = false } = req.body;
+        check(typeof allInfo === 'boolean', '清理范围无效');
+        return files.cleanup(db, date, execute === true, allInfo);
       })
     );
   }
   r.get(
     '/options',
-    endpoint((req) => shipping.options(db, owner(req)))
+    endpoint((req) => shipping.options(db, owner(req), staff))
   );
   r.post(
     '/addresses',
@@ -74,7 +76,7 @@ function router(staff) {
   );
   r.post(
     '/orders',
-    write((req) => shipping.create(db, owner(req), req.body))
+    write((req) => shipping.create(db, owner(req), req.body, staff))
   );
   r.get(
     '/orders',

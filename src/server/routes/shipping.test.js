@@ -13,7 +13,9 @@ const db = require('../models');
 const raw = db.raw;
 for (const name of ['auth', 'admin', 'task', 'plugin']) app.use('/api/' + name, require('./' + name));
 const jobs = require('../services/shippingJobs');
+const { dispatchDates } = require('../services/shipping');
 const files = require('../services/shippingFiles');
+const packing = require('../services/packing');
 const accounts = require('../services/yahooAccounts');
 const primary = accounts.list(db, Date.now(), true)[0];
 const instance = 'test-shipping-instance';
@@ -66,23 +68,33 @@ async function browserCheck() {
     await p.goto(base + route);
     return p;
   }
+  async function checkAddressRows(page) {
+    const fields = page.locator('.shipping-ui form.ship-panel .ship-grid > label');
+    await fields.first().waitFor();
+    const bounds = await fields.evaluateAll(labels => labels.map(label => label.getBoundingClientRect().toJSON()));
+    assert.equal(bounds.length, 7);
+    assert(bounds.every((row, i) => !i || row.top >= bounds[i - 1].bottom), 'One address field per row');
+  }
   try {
     const p = await pageFor(1, 360, '/won');
     await p.locator('button[title=buyer1]').click();
     await p.getByText('＋ 创建发货单').click();
     await p.getByLabel('物品名称').fill('shirt');
+    assert.equal(await p.getByLabel(/发货日期/).count(), 0);
     await p.getByLabel('单价').fill('600');
     await p.getByLabel('数量', { exact: true }).fill('2');
     await p.getByText('确认', { exact: true }).click();
     await p.getByText('共 2 件　合计 1,200 円').waitFor();
     if (process.env.SHIPPING_PREVIEW)
       await p.screenshot({ path: '.test-artifacts/shipping-client.png', fullPage: true });
-    await p.locator('.shipping-ui input[type=checkbox]').check();
+    assert.equal(await p.locator('.shipping-ui input[type=checkbox]').count(), 0);
+    assert.equal(await p.getByText(/内容品种别|交易性质|确认不含危险品/).count(), 0);
     await p.getByText('确认创建').click();
     await p.getByText('shirt · 600 円 × 2').waitFor();
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.getByText('地址管理', { exact: true }).click();
     await p.getByText('＋ 新增地址').click();
+    await checkAddressRows(p);
     await p.getByLabel('姓名').fill('Other');
     await p.getByLabel('地址 2').fill('Test');
     await p.getByLabel('地址 3').fill('Test');
@@ -93,18 +105,74 @@ async function browserCheck() {
     await admin.getByText('shirt · 600 円 × 2').waitFor();
     if (process.env.SHIPPING_PREVIEW) await admin.screenshot({ path: '.test-artifacts/shipping-staff.png' });
     assert.equal(await admin.getByText('查询订单').count(), 0);
+    await admin.getByText('地址管理', { exact: true }).click();
+    await admin.getByLabel('所属用户').selectOption('1');
+    await admin.getByText('编辑', { exact: true }).first().click();
+    await checkAddressRows(admin);
+    await admin.getByText('返回列表', { exact: true }).click();
     await admin.getByText('＋ 创建发货单').click();
     await admin.getByLabel('所属用户').selectOption('1');
+    const date = admin.getByLabel(/发货日期/);
+    await date.waitFor();
+    const dates = dispatchDates();
+    assert.deepEqual(await date.locator('option').evaluateAll(opts => opts.map(o => o.value)), dates);
+    assert.equal(await date.inputValue(), dates[1]);
+    await date.selectOption(dates[0]);
     await admin.getByText('shirt · 600 円 × 2').click();
     assert.equal(await admin.getByLabel('物品名称').inputValue(), 'shirt');
     await admin.getByLabel('所属用户').selectOption('2');
     assert.equal(await admin.getByLabel('物品名称').inputValue(), '');
+    assert.equal(await date.inputValue(), dates[1]);
+    await date.selectOption(dates[6]);
+    await admin.getByLabel('物品名称').fill('test');
+    await admin.getByLabel('单价').fill('100');
+    await admin.getByLabel('数量', {exact: true}).fill('1');
+    await admin.getByText('确认', {exact: true}).click();
+    assert.equal(await admin.locator('.shipping-ui input[type=checkbox]').count(), 0);
+    assert.equal(await admin.getByText(/内容品种别|交易性质|确认不含危险品/).count(), 0);
+    await admin.getByText('确认创建').click();
+    await admin.getByText('发货日期 ' + dates[6], {exact: true}).waitFor();
+    assert.equal(raw.prepare('SELECT dispatch_date FROM shipments WHERE user_id=2 ORDER BY id DESC').pluck().get(), dates[6]);
+    // Simulate an old shipped label whose PDF was removed in an earlier cleanup.
+    const oldId = raw.prepare('SELECT id FROM shipments WHERE user_id=1 ORDER BY id DESC').pluck().get();
+    raw.prepare('UPDATE shipments SET status=3 WHERE id=?').run(oldId);
     const original = await pageFor(4, 1280, '/#/data-cleanup');
+    const badge = original.getByRole('status', { name: '未发货单数量' });
+    await badge.waitFor();
+    assert.equal(await badge.textContent(), '1');
+    assert(await badge.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const row = el.parentElement.getBoundingClientRect();
+      return Math.abs(box.right - row.right) < 1 && box.width === box.height;
+    }), 'Single-digit badge is round and right-aligned');
     await original.getByText('发货单 PDF 清理', { exact: true }).click();
+    await original.getByText(/只清理所选日期/).waitFor();
+    const allInfo = original.getByRole('checkbox', { name: /清除发货单所有信息/ });
+    assert.equal(await allInfo.isChecked(), false);
+    const cutoff = original.getByPlaceholder('选择截止日期');
+    await cutoff.fill('2099-01-01');
+    await cutoff.press('Enter');
+    await original.getByRole('button', { name: '预览数量' }).click();
+    await original.getByText(/预览 · 0 份 PDF/).waitFor();
+    await allInfo.check();
+    await original.getByText(/包括已清过 PDF 的发货单/).waitFor();
+    assert.equal(await original.getByText(/预览 · 0 份 PDF/).count(), 0);
+    await original.getByRole('button', { name: '确认清理' }).click();
+    const modal = original.getByRole('dialog', { name: /1 份发货单及其 PDF/ });
+    await modal.getByText(/已发货箱号仍然冻结/).waitFor();
+    assert(raw.prepare('SELECT id FROM shipments WHERE id=?').get(oldId));
+    await modal.getByRole('button', { name: '确认清理' }).click();
+    await original.getByText(/清理完成 · 1 份发货单及其 PDF/).waitFor();
+    assert.equal(await allInfo.isChecked(), false);
+    assert(!raw.prepare('SELECT id FROM shipments WHERE id=?').get(oldId));
+    assert(raw.prepare('SELECT id FROM shipments WHERE user_id=2 AND status=0').get());
     await original.getByText(/只清理所选日期/).waitFor();
     const warehouse = await pageFor(5, 1280, '/#/message-read');
     await warehouse.getByRole('link', { name: '发货管理' }).click();
     await warehouse.getByText('＋ 创建发货单').waitFor();
+    const pendingId = raw.prepare('SELECT id FROM shipments WHERE user_id=2 AND status=0').pluck().get();
+    await call(4, 'admin/shipping/orders/' + pendingId, undefined, 200, 'DELETE');
+    await badge.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
@@ -155,6 +223,7 @@ async function run() {
     for (const who of [5, 6]) {
       await call(who, 'admin/server-accounts', null, 403);
       await call(who, a + 'cleanup', { date: '2026-01-01' }, 403);
+      await call(who, a + 'cleanup', { date: '2099-01-01', execute: true, allInfo: true }, 403);
       await call(who, c + 'orders', null, 403);
       await call(who, a + 'users');
       await call(who, 'admin/packing/manual-shipment?userId=1', null, 403);
@@ -168,13 +237,21 @@ async function run() {
       items,
       box: 35,
       requestKey: 'test-creation-01',
-      category: '贈物',
-      paid: false,
-      confirmed: true,
       addressId: opts.addresses[0].id,
       address,
       method: 'EMS'
     };
+    assert.equal(opts.dispatchDates, undefined);
+    assert.deepEqual(dispatchDates(Date.parse('2026-12-31T15:00:00Z')),
+      Array.from({length: 7}, (_, i) => '2027-01-0' + (i + 1)));
+    const {dispatchDates: dates} = await call(4, a + 'options?user=1');
+    assert.deepEqual(dates, dispatchDates());
+    await call(1, c + 'orders', {...input, dispatchDate: dates[2]}, 403);
+    for (const dispatchDate of [dispatchDates(Date.now() - 86400000)[0], dispatchDates(Date.now() + 86400000)[6], 'bad-date']) {
+      await call(4, a + 'orders?user=1', {...input, dispatchDate}, 400);
+    }
+    const unshipped = async () => (await call(4, 'admin/idle-flags')).unshippedCount;
+    assert.equal(await unshipped(), 0);
     const { id } = await call(1, c + 'orders', input);
     assert.equal((await call(1, c + 'orders', input)).id, id);
     await call(6, a + 'orders?user=1', { ...input, requestKey: 'test-creation-02' }, 409);
@@ -189,13 +266,17 @@ async function run() {
     });
     assert.equal((await call(1, c + 'options')).recent[0].qty, 3);
     await call(1, c + 'orders/' + second.id, undefined, 200, 'DELETE');
+    assert.equal(await unshipped(), 2, 'Count both owners, excluding the deleted shipment');
     assert.equal((await call(1, c + 'options')).recent[0].qty, 2);
     await call(2, c + 'orders/' + id, undefined, 404, 'DELETE');
-    const claim = async () => (await call(0, 'plugin/yahoo-messages/jobs?shipping=1&preferShipping=1')).jobs[0];
+    assert.equal((await call(0, 'plugin/yahoo-messages/jobs?shipping=1&preferShipping=1')).jobs.length, 0);
+    const claim = async () => (await call(0, 'plugin/yahoo-messages/jobs?shipping=1&postalDefaults=1&preferShipping=1')).jobs[0];
     assert.equal((await call(0, 'plugin/yahoo-messages/jobs?includeNegotiation=1')).jobs.length, 0);
     assert.equal(jobs.claim(raw, {accountId: primary.id + 100, instanceId: instance}), null);
     const job = await claim();
     assert.equal(job.shipmentId, id);
+    assert.equal(job.dispatchDate, null);
+    assert(!('category' in job || 'paid' in job || 'confirmed' in job));
     assert.equal(await claim(), undefined);
     const tracking = 'EN000000001JP';
     const status = (action, expected = 200) =>
@@ -217,14 +298,19 @@ async function run() {
     await upload(pdf, 200);
     await upload(pdf, 409);
     assert.deepEqual(await call(1, c + 'orders/' + id + '/pdf'), pdf);
+    assert.equal(await unshipped(), 2, 'Waiting for print still counts');
     await call(2, c + 'orders/' + id + '/pdf', undefined, 404);
     const file = files.location(raw, raw.prepare('SELECT pdf FROM shipments WHERE id=?').pluck().get(id));
     await call(6, a + 'advance', { status: 2, ids: [id, other.id] }, 409);
     await call(6, a + 'advance', { status: 2, ids: [id] });
+    assert.equal(await unshipped(), 2, 'Printed still counts');
     await call(1, c + 'orders/' + id, undefined, 409, 'DELETE');
     const clean = (execute) => call(4, a + 'cleanup', { execute, date: '2099-01-01' });
     assert.equal((await clean(true)).count, 0);
+    const purge = (execute, date = '2099-01-01') => call(4, a + 'cleanup', { execute, date, allInfo: true });
+    assert.equal((await purge(true)).count, 0, 'Unshipped labels must not be purged');
     await call(5, a + 'advance', { status: 3, ids: [id] });
+    assert.equal(await unshipped(), 1, 'Shipped no longer counts');
     await call(4, a + 'orders/' + id, undefined, 409, 'DELETE');
     assert.equal((await clean(false)).count, 1);
     assert(fs.existsSync(file));
@@ -246,6 +332,7 @@ async function run() {
     const otherFile = files.location(raw, raw.prepare('SELECT pdf FROM shipments WHERE id=?').pluck().get(other.id));
     assert(fs.existsSync(otherFile));
     await call(2, c + 'orders/' + other.id, undefined, 200, 'DELETE');
+    assert.equal(await unshipped(), 0);
     assert(!fs.existsSync(otherFile));
     assert.deepEqual((await call(2, c + 'options')).boxes, [35]);
     const cancel = await call(2, c + 'orders', { ...input, addressId: 2, method: '航空' });
@@ -265,6 +352,20 @@ async function run() {
     await call(0, 'plugin/shipping/status', { ...expired, action: 'registered' }, 409);
     await call(5, a + '/' + expired.shipmentId + '/retry', {}, 409);
     await call(4, a + 'orders/' + expired.shipmentId, undefined, 200, 'DELETE');
+    for (const dispatchDate of [dates[0], dates[6]]) {
+      const fixed = await call(4, a + 'orders?user=1', {
+        ...input, requestKey: 'date-test-' + dispatchDate, box: null, dispatchDate
+      });
+      assert.equal(await claim(), undefined, 'Older workers cannot handle a fixed date');
+      const [queued] = (await call(0, 'plugin/yahoo-messages/jobs?shipping=1&postalDefaults=1&dispatchDate=1')).jobs;
+      assert.equal(queued.shipmentId, fixed.id);
+      assert.equal(queued.dispatchDate, dispatchDate);
+      await call(0, 'plugin/shipping/status', {...queued, action: 'failed'});
+      await call(4, a + '/' + fixed.id + '/retry', {});
+      const [retried] = (await call(0, 'plugin/yahoo-messages/jobs?shipping=1&postalDefaults=1&dispatchDate=1&preferShipping=1')).jobs;
+      assert.equal(retried.dispatchDate, dispatchDate);
+      await call(4, a + 'orders/' + fixed.id, undefined, 200, 'DELETE');
+    }
     const many = await call(1, c + 'orders', {
       ...input,
       box: null,
@@ -276,6 +377,61 @@ async function run() {
     assert.equal(history[0].name, 'goods-12');
     assert.equal(history[9].name, 'goods-3');
     await call(1, c + 'orders/' + many.id, undefined, 200, 'DELETE');
+    // Buyer 2 has just one box. Cancel an unshipped label and reuse the same number.
+    const box35 = { ...input, addressId: 2, requestKey: 'cancel-before-shipped' };
+    const pending = await call(2, c + 'orders', box35);
+    await call(4, a + 'advance', { status: 3, ids: [pending.id] }, 409);
+    await call(2, c + 'orders/' + pending.id, undefined, 200, 'DELETE');
+    assert.deepEqual((await call(2, c + 'options')).boxes, [35]);
+    const shipped = await call(2, c + 'orders', { ...box35, requestKey: 'historical-shipment' });
+    const task = await claim();
+    assert.equal(task.shipmentId, shipped.id);
+    const labelNumber = 'EN000000003JP';
+    for (const action of ['submit', 'registered', 'tracking'])
+      await call(0, 'plugin/shipping/status', { ...task, action, tracking: labelNumber });
+    await call(0, 'plugin/shipping/' + shipped.id + '/pdf?tracking=' + labelNumber, pdf, 200, 'POST', {
+      'X-Yahoo-Claim': task.claimToken
+    });
+    const labelFile = files.location(raw, raw.prepare('SELECT pdf FROM shipments WHERE id=?').pluck().get(shipped.id));
+    for (const status of [2, 3]) await call(4, a + 'advance', { status, ids: [shipped.id] });
+    raw.prepare("INSERT INTO products(product_id,product_title,product_type) VALUES('x123456789','Box test','normal')").run();
+    raw.prepare("INSERT INTO tasks(id,user_id,account_id,product_id,max_price,status) VALUES(99,2,?,'x123456789',1000,'success')").run(primary.id);
+    raw.prepare("INSERT INTO orders(account_id,product_id,task_id,order_status,won_at) VALUES(?,'x123456789',99,'completed','2025-01-01')").run(primary.id);
+    raw.prepare("INSERT INTO user_packing_boxes VALUES(2,'x123456789',35)").run();
+    await call(4, 'admin/data-cleanup/won-date/run', { cleanupDate: '2026-01-01', confirm: true });
+    assert.equal(raw.prepare('SELECT count(*) FROM user_packing_boxes WHERE user_id=2').pluck().get(), 0);
+    assert.deepEqual(packing.availableNumbers(raw, 2), []);
+    const boundary = new Date('2099-01-01T00:00:00').toISOString();
+    raw.prepare('UPDATE shipments SET updated_at=? WHERE id=?').run(boundary, shipped.id);
+    assert.equal((await purge(false)).count, 1, 'Already cleaned PDFs count, cutoff itself is excluded');
+    assert.equal((await purge(true)).count, 1);
+    assert.deepEqual(packing.availableNumbers(raw, 1), [36]);
+    assert.equal((await call(1, c + 'options')).recent.length, 0);
+    assert.equal((await purge(false, '2099-01-02')).count, 1);
+    assert(fs.existsSync(labelFile));
+    await call(4, a + 'cleanup', { date: '2099-01-02', allInfo: 'false', execute: true }, 400);
+    const unlink = fs.rmSync;
+    try {
+      fs.rmSync = (file, options) => {
+        if (file === labelFile) throw Error('PDF in use');
+        return unlink(file, options);
+      };
+      assert.equal((await purge(true, '2099-01-02')).failed, 1);
+    } finally {
+      fs.rmSync = unlink;
+    }
+    assert.deepEqual(await call(2, c + 'orders/' + shipped.id + '/pdf'), pdf);
+    assert.deepEqual(packing.availableNumbers(raw, 2), []);
+    assert.equal((await purge(true, '2099-01-02')).count, 1);
+    assert(!fs.existsSync(labelFile));
+    for (const table of ['shipments', 'shipping_items', 'shipping_jobs', 'shipping_file_removals'])
+      assert.equal(raw.prepare('SELECT count(*) FROM ' + table).pluck().get(), 0, table);
+    assert.deepEqual((await call(2, c + 'options')).boxes, []);
+    assert.deepEqual((await call(4, a + 'options?user=2')).boxes, []);
+    assert.deepEqual(packing.manualBoxes(raw, 2), { userId: 2, available: [], manual: [] });
+    assert.deepEqual(packing.listNumbers(raw, 2), [35]);
+    assert.equal(packing.nextNumber(raw, 2), 36);
+    await call(2, c + 'orders', { ...box35, requestKey: 'cannot-reuse-box' }, 409);
     const after = await call(1, c + 'addresses', { ...address, name: 'Default2', preferred: true });
     assert.equal((await call(1, c + 'options')).addresses[0].name, 'Default2');
     await call(1, c + 'addresses/' + after.id, undefined, 200, 'DELETE');

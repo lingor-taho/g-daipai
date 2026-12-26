@@ -123,6 +123,9 @@
   gap: 12px;
   margin: 14px 0;
 }
+.ship-grid.ship-address-fields {
+  grid-template-columns: minmax(0, 1fr);
+}
 .ship-entry {
   grid-template-columns: 2fr 1fr 0.75fr auto;
   align-items: end;
@@ -195,6 +198,16 @@
 .shipping-ui em.s3 {
   color: #12674b;
   background: #d7f7e6;
+}
+@media (min-width: 740px) {
+  .ship-grid.ship-dispatch {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 739px) {
+  .ship-dispatch label:last-child {
+    grid-column: 1 / -1;
+  }
 }
 @media (max-width: 1050px) {
   .shipping-ui {

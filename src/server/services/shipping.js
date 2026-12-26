@@ -17,7 +17,7 @@ function ensureSchema(db) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       request_key TEXT NOT NULL, address TEXT NOT NULL, method TEXT NOT NULL,
-      box INTEGER, category TEXT NOT NULL, paid INTEGER NOT NULL,
+      box INTEGER, category TEXT NOT NULL, paid INTEGER NOT NULL, dispatch_date TEXT,
       status INTEGER NOT NULL DEFAULT 0 CHECK(status BETWEEN 0 AND 3),
       updated_at TEXT NOT NULL, tracking TEXT UNIQUE, pdf TEXT,
       UNIQUE(user_id,request_key), UNIQUE(user_id,box)
@@ -55,7 +55,14 @@ function field(value, label, optional = false) {
   return s;
 }
 
-function options(db, uid) {
+// Calendar dates in Japan, independent of the server and browser time zones.
+function dispatchDates(now = Date.now()) {
+  return Array.from({ length: 7 }, (_, day) =>
+    new Date(now + (9 + 24 * day) * 3600000).toISOString().slice(0, 10)
+  );
+}
+
+function options(db, uid, staff = false) {
   const addresses = db
     .prepare('SELECT * FROM shipping_addresses WHERE user_id=? ORDER BY preferred DESC,id DESC')
     .all(uid)
@@ -68,7 +75,10 @@ function options(db, uid) {
     ) WHERE rn=1 ORDER BY shipment_id DESC,position DESC LIMIT 10`
     )
     .all(uid);
-  return { addresses, recent, countries, methods, states, boxes: availableNumbers(db, uid) };
+  return {
+    addresses, recent, countries, methods, states, boxes: availableNumbers(db, uid),
+    ...(staff ? { dispatchDates: dispatchDates() } : {})
+  };
 }
 
 function editAddress(db, uid, key, input) {
@@ -106,8 +116,8 @@ function editAddress(db, uid, key, input) {
   return { id: key };
 }
 
-function create(db, uid, input) {
-  const { requestKey, items, method, category, paid, box } = input;
+function create(db, uid, input, staff = false) {
+  const { requestKey, items, method, box } = input;
   check(typeof requestKey === 'string' && /^[a-zA-Z0-9-]{12,96}$/.test(requestKey), '提交标识无效');
   const existing = db.prepare('SELECT id FROM shipments WHERE request_key=? AND user_id=?').get(requestKey, uid);
   if (existing) return existing;
@@ -120,21 +130,24 @@ function create(db, uid, input) {
     409
   );
   check(methods.includes(method), '请选择物流方式');
-  check(
-    input.confirmed === true && ['贈物', '商品', 'その他'].includes(category) && typeof paid === 'boolean',
-    '请确认申报信息'
-  );
+  // NULL preserves the original execution-time default for clients and existing orders.
+  const dispatchDate = input.dispatchDate ?? null;
+  if (dispatchDate !== null) {
+    check(staff, '仅后台可指定发货日期', 403);
+    check(dispatchDates().includes(dispatchDate), '发货日期须在日本时间今天起 7 天内，请重新选择');
+  }
   if (box != null) {
     check(Number.isSafeInteger(box) && listNumbers(db, uid).includes(box), '请选择本人的箱号');
     check(availableNumbers(db, uid).includes(box), '该箱号已占用', 409);
   }
   check(Array.isArray(items) && items.length, '请添加申报物品');
+  // Legacy NOT NULL columns: empty category and -1 mean unspecified. Only Japan Post supplies these values.
   const result = db
     .prepare(
-      `INSERT INTO shipments(user_id,request_key,address,method,box,category,paid,updated_at)
-    VALUES(?,?,?,?,?,?,?,?)`
+      `INSERT INTO shipments(user_id,request_key,address,method,box,category,paid,dispatch_date,updated_at)
+    VALUES(?,?,?,?,?,'',-1,?,?)`
     )
-    .run(uid, requestKey, address.info, method, box ?? null, category, Number(paid), new Date().toISOString());
+    .run(uid, requestKey, address.info, method, box ?? null, dispatchDate, new Date().toISOString());
   const key = result.lastInsertRowid;
   const insert = db.prepare('INSERT INTO shipping_items VALUES (?,?,?,?,?)');
   let total = 0;
@@ -174,7 +187,7 @@ function list(db, uid, query, staff) {
   const rows = db
     .prepare(
       `SELECT s.id,s.address,s.method,s.box,s.status,s.updated_at,s.tracking,s.pdf
-    ${staff ? ',s.user_id,u.username,j.stage,j.step,j.error,j.expires' : ''}
+    ${staff ? ',s.user_id,u.username,s.dispatch_date,j.stage,j.step,j.error,j.expires' : ''}
     ${from} ORDER BY s.id DESC LIMIT 30 OFFSET ?`
     )
     .all(...args, (id(query.page || 1) - 1) * 30);
@@ -208,6 +221,7 @@ function remove(db, uid, key) {
 }
 module.exports = {
   ensureSchema,
+  dispatchDates,
   id,
   check,
   options,

@@ -37,6 +37,7 @@ function loadBackgroundForTest(overrides = {}) {
     console: overrides.console || console,
     globalThis: {
       executePostage: overrides.executePostage,
+      closeIdlePostageTab: overrides.closeIdlePostageTab,
       __G_DAIPAI_TRANSACTION_START_ENABLED__: overrides.transactionStartEnabled,
       __G_DAIPAI_RANDOM__: overrides.random
     },
@@ -11978,6 +11979,7 @@ async function testPostageYieldsWithoutClaimingAnotherLabel() {
   const order = [];
   const api = loadBackgroundForTest({
     disableAutoStart: true,
+    closeIdlePostageTab: async () => { order.push('close-postage'); },
     executePostage: async (job, request, serviceYahooQueue) => {
       order.push('postal-start');
       assert.equal(await api.runYahooMessageJobs(), 0);
@@ -11988,6 +11990,8 @@ async function testPostageYieldsWithoutClaimingAnotherLabel() {
       const u = new URL(url);
       if (u.pathname.endsWith('/yahoo-messages/jobs')) {
         polls.push(u.searchParams.has('shipping'));
+        assert.equal(u.searchParams.get('dispatchDate'), u.searchParams.has('shipping') ? '1' : null);
+        assert.equal(u.searchParams.get('postalDefaults'), u.searchParams.has('shipping') ? '1' : null);
         const jobs = polls.length === 1 ? [{ jobType: 'shipping' }] :
           polls.length === 2 ? [{ jobType: 'price-check', productId: 'z123456789', requestId: 'check' }] : [];
         return { ok: true, json: async () => ({ jobs }) };
@@ -11999,7 +12003,26 @@ async function testPostageYieldsWithoutClaimingAnotherLabel() {
   });
   await api.runYahooMessageJobs();
   assert.deepEqual(polls, [true, false, true]);
-  assert.deepEqual(order, ['postal-start', 'price-check', 'postal-finish']);
+  assert.deepEqual(order, ['postal-start', 'price-check', 'postal-finish', 'close-postage']);
+}
+
+async function testPostageTabSurvivesBatchLimit() {
+  const actions = [];
+  let pending = 4;
+  const api = loadBackgroundForTest({
+    disableAutoStart: true,
+    executePostage: async job => { actions.push(job.shipmentId); },
+    closeIdlePostageTab: async () => { actions.push('close'); },
+    fetch: async url => {
+      const jobs = new URL(url).pathname.endsWith('/yahoo-messages/jobs') && pending
+        ? [{ jobType: 'shipping', shipmentId: pending-- }] : [];
+      return { ok: true, json: async () => ({ jobs }) };
+    }
+  });
+  await api.runYahooMessageJobs();
+  assert.deepEqual(actions, [4, 3, 2]);
+  await api.runYahooMessageJobs();
+  assert.deepEqual(actions, [4, 3, 2, 1, 'close']);
 }
 
 async function testYahooMessagesDoNotOverlapTheirOwnClaim() {
@@ -12336,6 +12359,7 @@ await testMessageMouseFallbackDoesNotStealWorkflowFocus();
   await testYahooMessagesRunWhileWorkflowIsBusy();
   await testYahooMessagesDoNotOverlapTheirOwnClaim();
   await testPostageYieldsWithoutClaimingAnotherLabel();
+  await testPostageTabSurvivesBatchLimit();
   await testBuyoutPendingFinalStaysBiddingForWonSync();
   testWorkerIntervalConfigReschedulesPollingTimer();
 }

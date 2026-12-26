@@ -3487,7 +3487,9 @@ router.get('/idle-flags',async(req,res)=>{
     const workClaims=db.raw.prepare('SELECT kind,object_id,instance_id,created_at FROM yahoo_work_claims WHERE account_id=?').all(a.id);
     items.push({...flags,workClaims,instance_id:a.instance_id,account_id:a.id,account_name:a.account_name,yahoo_id:a.yahoo_id,is_primary:a.is_primary,online:a.online,enabled:a.enabled,yahooLogin:{status:values.yahoo_login_status||'unknown',message:values.yahoo_login_message||''}});
   }
-  res.json({...items.find(a=>a.is_primary),accounts:items,fleamarketPinLock:getPinLock(db.raw)});
+  // International waybills belong to users, independently of Yahoo accounts.
+  const unshippedCount = db.raw.prepare('SELECT COUNT(*) FROM shipments WHERE status < 3').pluck().get();
+  res.json({...items.find(a=>a.is_primary),accounts:items,fleamarketPinLock:getPinLock(db.raw),unshippedCount});
 });
 
 router.post('/fleamarket-pin-lock/:taskId/reopen', (req, res) => {

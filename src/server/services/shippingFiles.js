@@ -44,7 +44,7 @@ function drain(db) {
   return failed;
 }
 
-async function cleanup(db, date, execute) {
+async function cleanup(db, date, execute, allInfo = false) {
   check(
     typeof date === 'string' &&
       /^\d{4}-\d\d-\d\d$/.test(date) &&
@@ -54,8 +54,24 @@ async function cleanup(db, date, execute) {
   );
   const cutoff = new Date(date + 'T00:00:00').toISOString();
   const rows = db
-    .prepare(`SELECT id,pdf FROM shipments WHERE status=3 AND updated_at<? AND pdf IS NOT NULL`)
-    .all(cutoff);
+    .prepare(`SELECT id,pdf FROM shipments WHERE status=3 AND updated_at<? AND (?=1 OR pdf IS NOT NULL)`)
+    .all(cutoff, allInfo === true ? 1 : 0);
+  const remove = db.transaction((id, pdf, file) => {
+    // Clear the file reference first: this path removes the file itself, not via the delete trigger.
+    const row = db.prepare(`UPDATE shipments SET pdf=NULL
+      WHERE id=? AND pdf IS ? AND status=3 AND updated_at<? RETURNING user_id,box`).get(id, pdf, cutoff);
+    check(row, '记录已变化', 409);
+    if (allInfo === true) {
+      // Only a shipped record being purged needs a permanent lock. Cancelling
+      // an unshipped label still releases its reservation normally.
+      if (row.box != null) {
+        db.prepare(`INSERT INTO user_box_numbers (user_id,box_number,shipment_frozen) VALUES (?,?,1)
+          ON CONFLICT(user_id,box_number) DO UPDATE SET shipment_frozen=1`).run(row.user_id, row.box);
+      }
+      db.prepare('DELETE FROM shipments WHERE id=?').run(id);
+    }
+    if (file) fs.rmSync(file, { force: true });
+  });
   let bytes = 0,
     count = 0,
     missing = 0,
@@ -64,17 +80,10 @@ async function cleanup(db, date, execute) {
   for (const [index, { id, pdf }] of rows.entries()) {
     if (index && index % 25 === 0) await new Promise((resolve) => setImmediate(resolve));
     try {
-      const file = location(db, pdf);
-      const size = fs.existsSync(file) ? fs.statSync(file).size : 0;
-      if (!size) missing++;
-      if (execute)
-        db.transaction(() => {
-          const changed = db
-            .prepare('UPDATE shipments SET pdf=NULL WHERE id=? AND pdf=? AND status=3 AND updated_at<?')
-            .run(id, pdf, cutoff).changes;
-          check(changed, '记录已变化', 409);
-          fs.rmSync(file, { force: true });
-        }).immediate();
+      const file = pdf == null ? null : location(db, pdf);
+      const size = file && fs.existsSync(file) ? fs.statSync(file).size : 0;
+      if (file && !size) missing++;
+      if (execute) remove.immediate(id, pdf, file);
       bytes += size;
       count++;
     } catch {
