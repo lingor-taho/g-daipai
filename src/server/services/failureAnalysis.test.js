@@ -10,7 +10,7 @@ async function run() {
       current_price INTEGER, tax_type TEXT, product_type TEXT, end_time TEXT, auction_history_data TEXT);
     CREATE TABLE bidding_items (product_id TEXT, status TEXT,account_id INTEGER DEFAULT 1,PRIMARY KEY(account_id,product_id));
     CREATE TABLE orders (id INTEGER PRIMARY KEY,product_id TEXT,task_id INTEGER,won_at TEXT,account_id INTEGER);`);
-  const db = { getAll: async (sql, params = []) => raw.prepare(sql).all(...params), getOne: async (sql, params = []) => raw.prepare(sql).get(...params) };
+  const db = { raw, getAll: async (sql, params = []) => raw.prepare(sql).all(...params), getOne: async (sql, params = []) => raw.prepare(sql).get(...params) };
   const expired = raw.prepare("SELECT datetime('now', '-1 day') AS time").get().time;
   const future = raw.prepare("SELECT datetime('now', '+1 day') AS time").get().time;
   const product = raw.prepare('INSERT INTO products(product_id,product_url,product_title,product_image_url,current_price,tax_type,end_time) VALUES (?, ?, ?, ?, ?, ?, ?)');
@@ -146,6 +146,8 @@ async function run() {
     assert.equal(response.ended_by_win,1);
     assert.equal(response.account_id,undefined);
     raw.exec(`CREATE TABLE user_packing_boxes(user_id INTEGER, product_id TEXT PRIMARY KEY, box_number INTEGER);
+              CREATE TABLE user_box_numbers(user_id INTEGER, box_number INTEGER, manual_shipped_at TEXT);
+              INSERT INTO user_box_numbers VALUES(1, 35, NULL), (2, 42, '2026-12-26');
               ALTER TABLE orders ADD COLUMN user_deleted_at TEXT;`);
     const originalGetAll = db.getAll;
     const originalGetOne = db.getOne;
@@ -156,6 +158,7 @@ async function run() {
       set() { return this; }, json(value) { response = value; }, status() { throw new Error('Unexpected won route error'); }
     });
     assert.deepEqual(response.data[0].bid_history.map(item => item.amount), [99999]);
+    assert.deepEqual(response.boxNumbers, [42], 'Won list includes frozen boxes of the selected user only');
     assert.equal(response.data[0].final_price, 2000, 'The won price remains unchanged');
     db.getAll = originalGetAll;
     db.getOne = originalGetOne;

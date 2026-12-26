@@ -428,7 +428,7 @@ const yahooAccounts = require('../services/yahooAccounts');
 const yahooAccountContext = require('../services/yahooAccountContext');
 yahooAccounts.ensureSchema(db);
 db.exec(`
--- 箱号按用户永久保留，取消装箱后仍可选用。
+-- 箱号按用户永久保留，取消装箱不解除发货冻结。
 CREATE TABLE IF NOT EXISTS user_box_numbers (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   box_number INTEGER NOT NULL CHECK (box_number > 0),
@@ -459,6 +459,10 @@ CREATE TABLE IF NOT EXISTS receipt_box_candidates (
     REFERENCES yahoo_work_claims(account_id, kind, object_id) ON DELETE CASCADE
 );
 `);
+db.transaction(() => {
+  ensureColumn('user_box_numbers', 'manual_shipped_at', 'TEXT');
+  require('../services/shipping').ensureSchema(db);
+}).immediate();
 function decorateAccount(row) {
   if(!row || !row.account_id) return row;
   const a=db.prepare('SELECT account_name,yahoo_id FROM yahoo_accounts WHERE id=?').get(row.account_id);

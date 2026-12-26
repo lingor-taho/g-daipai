@@ -81,6 +81,8 @@ const {chromium}=require('playwright');
       await page.goto(base+'/#/orders');
       await page.getByRole('columnheader',{name:'YH',exact:true}).waitFor({state:width<600?'attached':'visible'});
       const toggle=page.getByRole('button',{name:'展开运行状态',exact:true});if(await toggle.count()) await toggle.click();
+      // Order columns mount before the independent idle-flags request resolves.
+      await page.getByText('交易开始flag：1',{exact:true}).first().waitFor({state:'attached'});
       assert.equal(await page.getByText('交易开始flag：1',{exact:true}).count(),3);
       await page.screenshot({path:path.join(output,`yahoo-accounts-${width}.png`),fullPage:true});
       assert.equal(await page.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth+1),true,'no page-wide horizontal overflow');
@@ -120,7 +122,9 @@ const {chromium}=require('playwright');
       assert((await extra.boundingBox()).y>(await lights.locator('.yahoo-status-lights-row').boundingBox()).y,'additional lights expand downward');
       assert.equal(await extra.locator('[data-yahoo-status-id="6"]').getAttribute('data-status'),'red');
       assert.equal(await extra.locator('[data-yahoo-status-id="7"]').getAttribute('data-status'),'green');
-      await page.screenshot({path:path.join(output,`yahoo-login-lights-expanded-${width}.png`),fullPage:true});
+      // A full-page capture can briefly set the desktop viewport to 1x1 and remount the mobile lights.
+      // Keep the viewport stable between the expansion and collapse assertions.
+      await page.screenshot({path:path.join(output,`yahoo-login-lights-expanded-${width}.png`),fullPage:false});
       await lights.getByRole('button',{name:'收起其他账号状态',exact:true}).click();
       assert.equal(await lights.locator('[data-yahoo-status-id]').count(),4);
       assert.equal(await page.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth+1),true,'account login states preserve narrow layout');

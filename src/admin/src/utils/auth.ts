@@ -4,7 +4,7 @@ export function authHeaders(): Record<string, string> {
 }
 
 export function isAdminLoggedIn() {
-  return Boolean(localStorage.getItem('token') && localStorage.getItem('role') === 'admin');
+  return Boolean(localStorage.getItem('token') && ['admin','warehouse','printer'].includes(localStorage.getItem('role') || ''));
 }
 
 export function redirectToLogin() {

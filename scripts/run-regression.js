@@ -13,6 +13,8 @@ if(process.env.GDAIPAI_ISOLATED_TESTS!=='1') {
   process.exit(isolated.status || 0);
 }
 const steps = [
+  ['International shipping, roles, deletion and PDF lifecycle', process.execPath, ['scripts/run-isolated-regression.cjs','src/server/routes/shipping.test.js'], rootDir],
+  ['Japan Post page fixtures', process.execPath, ['yahoo-plugin/postage.test.js'], rootDir],
   ['Native Google passkey helper',process.execPath,['src/server/services/manualPasskey.test.js'],rootDir],
   ['Native Google passkey HTTP account isolation',process.execPath,['scripts/run-isolated-regression.cjs','src/server/routes/manualPasskey.test.js'],rootDir],
   ['Native Google passkey verification handoff',process.execPath,['yahoo-plugin/nativePasskey.test.js'],rootDir],
@@ -66,7 +68,7 @@ const steps = [
   ['Client bid price tests', process.execPath, ['src/client/src/utils/bidPrice.test.mjs'], rootDir],
   ['Admin order route tests', process.execPath, ['src/server/routes/admin.orders.test.js'], rootDir],
   ['Batch order status refresh HTTP', process.execPath, ['scripts/run-isolated-regression.cjs', 'src/server/routes/admin.orderStatusRefresh.test.js'], rootDir],
-  ['Packing and historical receipt import', process.execPath, ['scripts/run-isolated-regression.cjs', 'src/server/routes/packing.test.js'], rootDir],
+  ['Packing, manual box shipment and history filters', process.execPath, ['scripts/run-isolated-regression.cjs', 'src/server/routes/packing.test.js'], rootDir],
   ['Order query CSV', process.execPath, ['src/admin/src/messageReadCsv.test.js'], rootDir],
   ['Manual shipment HTTP and Google Sheets', process.execPath, ['scripts/run-isolated-regression.cjs', 'src/server/routes/admin.manualShipment.test.js'], rootDir],
   ['Order audit schema recovery', process.execPath, ['src/server/services/orderAuditSchema.test.js'], rootDir],

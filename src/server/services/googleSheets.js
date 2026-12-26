@@ -526,14 +526,6 @@ function collectPackingNumbers(data, numbers) {
   }
 }
 
-async function readPackingNumbers(options = {}) {
-  const path = buildFindRowsByProductIdWithAnyColorPath(options.config || getSheetConfig(), true, false);
-  const data = await (options.request || googleRequest)(path);
-  const numbers = new Map();
-  collectPackingNumbers(data, numbers);
-  return numbers;
-}
-
 // Only quota failures are retained; successful sheet data is fresh on every batch.
 const receiptReadCooldowns = new Map();
 async function findRowsByProductIdsWithAnyColor(productIds, targetHex, options = {}) {
@@ -768,7 +760,6 @@ async function applySheetBaseStyle(spreadsheetId, sheetName) {
 module.exports = {
   buildRowUpdate,
   parseBoxNumber,
-  readPackingNumbers,
   productIdsFromSheetCell,
   appendRows,
   applyGoogleSheetsConfig,

@@ -161,6 +161,7 @@ function getOrderStatusRefreshText(orderStatus) {
 
 router.use(authMiddleware);
 router.use(adminAuthMiddleware);
+router.use('/shipping', require('./shipping').router(true));
 const yahooAccounts = require('../services/yahooAccounts');
 const accountScope = require('../services/yahooAccountContext');
 router.use((req,res,next)=>{
@@ -1409,6 +1410,7 @@ router.put('/users/:id', async (req, res) => {
 router.delete('/users/:id', async (req, res) => {
   try {
     const result = deleteUser(db, req.params.id, req.query.confirm === '1');
+    if (!result.requiresConfirmation) require('../services/shippingFiles').drain(db.raw);
     return res.status(result.requiresConfirmation ? 409 : 200).json(result);
   } catch (error) {
     console.error('Failed to delete user:', error.message);
@@ -1420,36 +1422,43 @@ router.get('/server-accounts', async (req, res) => {
   const { current = 1, pageSize = 10 } = req.query;
   const offset = (current - 1) * pageSize;
   const items = await db.getAll(
-    `SELECT id, username, role, created_at FROM users WHERE role = 'admin' ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+    `SELECT id, username, role, created_at FROM users WHERE role IN ('admin','warehouse','printer') ORDER BY created_at DESC LIMIT ? OFFSET ?`,
     [pageSize, offset]
   );
-  const countResult = await db.getOne("SELECT COUNT(*) as total FROM users WHERE role = 'admin'");
+  const countResult = await db.getOne("SELECT COUNT(*) as total FROM users WHERE role IN ('admin','warehouse','printer')");
   res.json({ items, total: countResult?.total || 0 });
 });
 
+const serverRoles = ['admin','warehouse','printer'];
 router.post('/server-accounts', async (req, res) => {
-  const { username, password } = req.body;
+  const { username, password, role='admin' } = req.body;
+  if (!serverRoles.includes(role)) return res.status(400).json({error:'角色无效'});
   if (!username || !password) {
     return res.status(400).json({ error: 'username and password are required' });
   }
   const existing = await db.getOne('SELECT id FROM users WHERE username = ?', [username]);
   if (existing) return res.status(409).json({ error: 'username already exists' });
   const hash = await bcrypt.hash(password, 10);
-  await db.query('INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)', [username, hash, 'admin']);
+  await db.query('INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)', [username, hash, role]);
   const inserted = await db.getOne('SELECT last_insert_rowid() as id');
   res.json({ success: true, id: inserted.id });
 });
 
 router.put('/server-accounts/:id', async (req, res) => {
-  const { username, password } = req.body;
+  const current = db.raw.prepare('SELECT role FROM users WHERE id=?').get(req.params.id);
+  if (!serverRoles.includes(current?.role)) return res.status(404).json({error:'账号不存在'});
+  const { username, password, role=current.role } = req.body;
+  if (!serverRoles.includes(role) || (Number(req.params.id)===req.user.id && role!==current.role)) {
+    return res.status(400).json({error:'角色无效或不能变更自己的角色'});
+  }
   if (!username) return res.status(400).json({ error: 'username is required' });
   const existing = await db.getOne('SELECT id FROM users WHERE username = ? AND id != ?', [username, req.params.id]);
   if (existing) return res.status(409).json({ error: 'username already exists' });
   if (password) {
     const hash = await bcrypt.hash(password, 10);
-    await db.query("UPDATE users SET username = ?, password_hash = ?, role = 'admin' WHERE id = ? AND role = 'admin'", [username, hash, req.params.id]);
+    await db.query("UPDATE users SET username = ?, password_hash = ?, role = ? WHERE id = ? AND role = ?", [username, hash, role, req.params.id,current.role]);
   } else {
-    await db.query("UPDATE users SET username = ?, role = 'admin' WHERE id = ? AND role = 'admin'", [username, req.params.id]);
+    await db.query("UPDATE users SET username = ?, role = ? WHERE id = ? AND role = ?", [username, role, req.params.id,current.role]);
   }
   res.json({ success: true });
 });
@@ -1458,7 +1467,7 @@ router.delete('/server-accounts/:id', async (req, res) => {
   if (String(req.user.id) === String(req.params.id)) {
     return res.status(400).json({ error: 'cannot delete current server account' });
   }
-  await db.query("DELETE FROM users WHERE id = ? AND role = 'admin'", [req.params.id]);
+  await db.query("DELETE FROM users WHERE id = ? AND role IN ('admin','warehouse','printer')", [req.params.id]);
   res.json({ success: true });
 });
 
@@ -1604,7 +1613,8 @@ router.get('/packing/boxes', (req, res) => {
 router.get('/orders/:id/box', (req, res) => {
   try {
     const owner = packing.orderOwner(db.raw, Number(req.params.id));
-    res.json({ ...owner, numbers: packing.listNumbers(db.raw, owner.user_id) });
+    res.json({ ...owner, numbers: packing.availableNumbers(db.raw, owner.user_id),
+      nextNumber: packing.nextNumber(db.raw, owner.user_id) });
   } catch (error) {
     res.status(error.statusCode || 500).json({ error: error.message });
   }
@@ -1618,11 +1628,19 @@ router.put('/orders/:id/box', (req, res) => {
   }
 });
 
-router.post('/packing/backfill', async (req, res) => {
+router.get('/packing/manual-shipment', (req, res) => {
   try {
-    res.json(await packing.backfill(db));
+    res.set('Cache-Control','no-store').json(packing.manualBoxes(db.raw, Number(req.query.userId)));
   } catch (error) {
-    res.status(error.statusCode || error.googleSheetsStatus || 500).json({ error: error.message });
+    res.status(error.statusCode || 500).json({ error: error.message });
+  }
+});
+
+router.post('/packing/manual-shipment', (req, res) => {
+  try {
+    res.json(packing.markManual(db.raw, req.body || {}));
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ error: error.message });
   }
 });
 

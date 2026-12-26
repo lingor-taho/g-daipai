@@ -52,6 +52,7 @@ router.post('/login', async (req, res) => {
   try {
     const user = await verifyUser(req.body.username, req.body.password);
     const role = user.role || 'user';
+    if (['warehouse','printer'].includes(role)) return res.status(403).json({error:'请使用后台登录'});
     const tokenId = createTokenId();
     const token = signUserToken(user, { tokenId });
     await recordClientSession(db, {
@@ -70,11 +71,11 @@ router.post('/login', async (req, res) => {
 router.post('/admin-login', async (req, res) => {
   try {
     const user = await verifyUser(req.body.username, req.body.password);
-    if ((user.role || 'user') !== 'admin') {
+    if (!['admin','warehouse','printer'].includes(user.role)) {
       return res.status(403).json({ error: 'admin account required' });
     }
     const token = signUserToken(user);
-    res.json({ success: true, token, username: user.username, role: 'admin' });
+    res.json({ success: true, token, username: user.username, role: user.role });
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message || 'login failed' });
   }

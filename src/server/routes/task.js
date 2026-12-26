@@ -6,6 +6,7 @@ const { assertPinUnlocked, assertPurchaseSubmissionAllowed } = require('../servi
 const { isAuctionEnded, isAuctionClosedStatus } = require('../../shared/auctionDeadline.cjs');
 const { withEndedTaskReason } = require('../services/endedTaskReason');
 const db = require('../models');
+const packing = require('../services/packing');
 const authMiddleware = require('../middleware/auth');
 const { productService } = require('./proxy');
 const { actingUserMiddleware, resolveActingUserId, getClientUser } = require('../services/actingUser');
@@ -39,6 +40,7 @@ const { verifiedPrice } = require('../services/fleamarketPriceCheck');
 const { setOrderPaused } = require('../services/orderPause');
 router.use(authMiddleware);
 router.use(actingUserMiddleware);
+router.use('/shipping', require('./shipping').router(false));
 
 router.get('/auction-history/:productId', async (req,res) => {
   const productId = String(req.params.productId);
@@ -1069,11 +1071,8 @@ router.get('/won', async (req, res) => {
       searchFilter.sql += ' AND b.box_number = ?';
       searchFilter.params.push(String(req.query.boxNumber));
     }
-    const boxes = await db.getAll(`SELECT DISTINCT b.box_number
-      FROM user_packing_boxes b JOIN tasks t ON t.product_id = b.product_id AND t.user_id = b.user_id
-      JOIN orders o ON o.task_id = t.id
-      WHERE b.user_id = ? AND b.box_number IS NOT NULL AND t.status = 'success' ${visibilityFilter}
-      ORDER BY b.box_number`, [input.userId]);
+    // Include frozen and empty boxes in the user's history filter. Product visibility stays unchanged.
+    const boxes = packing.listNumbers(db.raw, input.userId);
     const totalRow = await db.getOne(
       `SELECT COUNT(*) AS total
        FROM tasks won_task
@@ -1147,7 +1146,7 @@ router.get('/won', async (req, res) => {
     );
     const histories = await getTaskSubmissionHistory(db, input.userId, [...new Set(tasks.map(task => task.product_id))]);
     const data = tasks.map(task => ({ ...task, bid_history: histories.get(task.product_id) || [] }));
-    res.set('Cache-Control', 'no-store').json({ success: true, data, boxNumbers: boxes.map(row => row.box_number),
+    res.set('Cache-Control', 'no-store').json({ success: true, data, boxNumbers: boxes,
       total: totalRow?.total || 0, page: input.page, limit: input.limit });
   } catch (err) {
     res.status(500).json({ error: err.message });

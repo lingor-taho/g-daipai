@@ -11,6 +11,8 @@
     "debugger"
   ],
   "host_permissions": [
+    "https://www.int-mypage.post.japanpost.jp/*",
+    "https://int-mypage.post.japanpost.jp/*",
     "https://mail.google.com/*",
     "http://127.0.0.1:3034/*",
     "http://localhost:3034/*",
@@ -19,7 +21,7 @@
     "https://*.auctions.yahoo.co.jp/*"
   ],
   "background": {
-    "service_worker": "background.js",
+    "service_worker": "worker.js",
     "type": "module"
   },
   "content_scripts": [

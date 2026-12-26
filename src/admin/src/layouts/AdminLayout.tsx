@@ -1,4 +1,4 @@
-import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Layout, Menu, Space, Typography, message } from 'antd';
 import { CloseOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons';
@@ -25,6 +25,8 @@ const menuItemsConfig = [
 menuItemsConfig.push({ key: '/online-users', fullLabel: '在线用户', shortLabel: '在', mobileLabel: '在线' });
 menuItemsConfig.push({ key: '/message-read', fullLabel: '查询订单', shortLabel: '查', mobileLabel: '查询' });
 
+
+menuItemsConfig.push({ key: '/shipping', fullLabel: '发货管理', shortLabel: '发', mobileLabel: '发货' });
 
 const orderedMenuItemsConfig = [
   ...menuItemsConfig.filter(item => item.key !== '/reports'),
@@ -62,6 +64,32 @@ function renderPaymentAlertMessage(messageText: string, productTypes: Record<str
 }
 
 export default function AdminLayout() {
+  const role = localStorage.getItem('role');
+  if (role === 'printer' || role === 'warehouse') return <ShippingStaff role={role} />;
+  return <FullAdminLayout />;
+}
+
+// Keep the admin alerts and their polling effects unmounted for restricted accounts.
+function ShippingStaff({ role }: { role: string }) {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const entries = orderedMenuItemsConfig.filter(item => item.key === '/shipping' ||
+    (role === 'warehouse' && item.key === '/message-read'));
+  if (!entries.some(item => item.key === pathname)) return <Navigate replace to="/shipping" />;
+  return <Layout style={{ minHeight: '100vh' }}>
+    <Header style={{display:'flex',alignItems:'center',gap:16,padding:'0 16px',color:'white'}}>
+      <b>{role==='warehouse'?'仓管':'打单管理'}</b>
+      {entries.map(item => <Link style={{color:pathname===item.key?'#69c0ff':'white'}} key={item.key} to={item.key}>{item.fullLabel}</Link>)}
+      <Button style={{marginLeft:'auto'}} onClick={() => {
+        for (const key of ['token','username','role']) localStorage.removeItem(key);
+        navigate('/login');
+      }}>退出</Button>
+    </Header>
+    <Content style={{padding:16}}><Outlet /></Content>
+  </Layout>;
+}
+
+function FullAdminLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const selectedKey = orderedMenuItemsConfig

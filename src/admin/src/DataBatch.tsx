@@ -10,7 +10,7 @@ import ProductDataDeletePage from './ProductDataDelete';
 import NormalBundleRepairPage from './NormalBundleRepair';
 import SettlementRollbackPage from './SettlementRollback';
 import AuctionHistoryClearPage from './AuctionHistoryClear';
-import PackingBackfill from './PackingBackfill';
+import ManualBoxShipment from './ManualBoxShipment';
 import ManualShipmentPage from './ManualShipment';
 
 const labels = {
@@ -32,7 +32,7 @@ const dataBatchTabKeys = new Set([
   'orderStatus',
   'settlementRollback',
   'receiptSheetBackfill',
-  'packingBackfill',
+  'manualBoxShipment',
   'trackingRescan',
   'productDataDelete',
   'auctionHistory',
@@ -88,9 +88,9 @@ export default function DataBatchPage() {
           children: <ReceiptSheetBackfillPage />
         },
         {
-          key: 'packingBackfill',
-          label: '补录装箱信息',
-          children: <PackingBackfill />
+          key: 'manualBoxShipment',
+          label: '手动箱子发货',
+          children: <ManualBoxShipment />
         },
         {
           key: 'trackingRescan',

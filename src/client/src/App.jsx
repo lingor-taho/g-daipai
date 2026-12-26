@@ -13,6 +13,7 @@ import UserNav from './components/UserNav';
 import UserFooter from './components/UserFooter';
 import { pageStyle } from './styles';
 
+const Shipping = lazy(() => import('./pages/Shipping'));
 const PurchasePage = lazy(() => import('./pages/PurchasePage'));
 
 installUserActivityListeners();
@@ -50,6 +51,7 @@ export default function App() {
               </Suspense>
             )}
           />
+          <Route path="/shipping" element={<Suspense fallback={<div>正在加载发货管理…</div>}><Shipping /></Suspense>} />
           <Route path="/stats" element={<Statistics />} />
         </Route>
         <Route path="*" element={<Navigate to="/submit" />} />

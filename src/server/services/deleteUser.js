@@ -18,7 +18,11 @@ function deleteUser(database, userId, confirmed = false) {
         WHERE a.user_id=? AND a.product_id=o.product_id AND a.account_id=o.account_id)
         OR EXISTS(SELECT 1 FROM manual_order_import_items i WHERE i.assigned_user_id=? AND i.order_id=o.id)))`).all(id,id,id);
     const counts = { taskCount: tasks.length, orderCount: orders.length };
-    if ((tasks.length || orders.length) && !confirmed) return { requiresConfirmation: true, error: CONFIRM_MESSAGE, ...counts };
+    if (raw.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shipments'").get()) {
+      const shipments = raw.prepare('SELECT count(*) FROM shipments WHERE user_id=?').pluck().get(id);
+      if (shipments) counts.shipmentCount = shipments;
+    }
+    if ((tasks.length || orders.length || counts.shipmentCount) && !confirmed) return { requiresConfirmation: true, error: CONFIRM_MESSAGE, ...counts };
     const taskIds = new Set(tasks.map(t => t.id));
     const orderIds = new Set(orders.map(o => o.id));
     const assignments = raw.prepare('SELECT product_id,account_id FROM yahoo_product_assignments WHERE user_id=?').all(id);

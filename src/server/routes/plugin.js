@@ -3064,7 +3064,7 @@ async function updateConfirmReceiptStatus(payload = {}, database = db) {
       try {
         packing.completeReceipt(database.raw, accountScope.accountId(), orderId, payload.claim_token, beforeRows);
       } catch (error) {
-        console.warn('[Packing] 自动装箱失败，可在数据批处理补录', orderId, error.message);
+        console.warn('[Packing] 自动装箱失败，请在查询订单中核对箱号', orderId, error.message);
       }
     }
     await saveConfigValue(database, 'confirm_receipt_alert_message', '');
@@ -3392,8 +3392,20 @@ router.post('/manual-order-import/status', async (req, res) => {
   }
 });
 
+const shippingJobs = require('../services/shippingJobs');
+const shippingHttp = require('./shipping');
+router.post('/shipping/status', shippingHttp.endpoint(req =>
+  shippingJobs.update(db.raw, accountScope.context(), req.body)));
+router.post('/shipping/:id/pdf', shippingHttp.pdfBody, shippingHttp.endpoint(req =>
+  shippingJobs.upload(db.raw, accountScope.context(), Number(req.params.id), req.get('X-Yahoo-Claim'),req.query.tracking,req.body)));
+
 router.get('/yahoo-messages/jobs', async (req, res) => {
   try {
+    const canShip = req.query.shipping === '1';
+    if (canShip && req.query.preferShipping === '1') {
+      const job = shippingJobs.claim(db.raw, accountScope.context());
+      if (job) return res.json({success:true,jobs:[job]});
+    }
     const includeNegotiation = req.query.includeNegotiation === '1';
     const includePriceCheck = req.query.includePriceCheck === '1';
     const includeFleamarket = includeNegotiation || includePriceCheck;
@@ -3409,6 +3421,10 @@ router.get('/yahoo-messages/jobs', async (req, res) => {
     if (includeFleamarket && !result.jobs.length && !preferFleamarket) {
       const job = claimFleamarketJob();
       if (job) return res.json({ success: true, jobs: [job] });
+    }
+    if (canShip && !result.jobs.length && req.query.preferShipping !== '1') {
+      const job = shippingJobs.claim(db.raw, accountScope.context());
+      if (job) return res.json({success:true,jobs:[job]});
     }
     res.json({ success: true, ...result });
   } catch (error) {

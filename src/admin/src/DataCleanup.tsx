@@ -21,6 +21,34 @@ import type { Dayjs } from 'dayjs';
 import { authHeaders, fetchAdminJson, getAdminHttpErrorMessage } from './utils/auth';
 import DatabaseBackupPage from './DatabaseBackup';
 
+function ShippingCleanup() {
+  const [date, setDate] = useState('');
+  const [summary,setSummary] = useState('');
+  const [busy,setBusy] = useState(false);
+  async function run(execute:boolean) {
+    setBusy(true);
+    try {
+      const result = await fetchAdminJson('/api/admin/shipping/cleanup',{
+        method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({date,execute})
+      });
+      const info = `共 ${result.count} 条，${(result.bytes/1048576).toFixed(2)} MB，缺失 ${result.missing}，失败 ${result.failed}`;
+      setSummary((execute?'清理完成 · ':'预览 · ')+info);
+      if (!execute) return result.count;
+    } catch (e:any) { message.error(e.message); }
+    finally { setBusy(false); }
+  }
+  return <Card title="发货单 PDF 清理"><Space direction="vertical" size="large">
+    <Alert type="warning" showIcon message="只清理所选日期零点以前已发货的 PDF。保留发货记录、单号及箱号占用。"/>
+    <DatePicker disabled={busy} onChange={d=>{setSummary('');setDate(d?.format('YYYY-MM-DD')||'');}}/>
+    <Space><Button disabled={!date||busy} onClick={()=>run(false)}>预览数量</Button>
+      <Button danger disabled={!date||busy} onClick={async()=>{
+        const n=await run(false);
+        if(n) Modal.confirm({title:`清理 ${date} 之前已发货的 ${n} 条 PDF？`,content:'文件删除后不可恢复。',okText:'确认清理',cancelText:'取消',onOk:()=>run(true)});
+      }}>确认清理</Button></Space>
+    {summary}
+  </Space></Card>;
+}
+
 function formatDateTime(value: string | null | undefined) {
   if (!value) return '-';
   const raw = String(value).trim();
@@ -340,6 +368,7 @@ export default function DataCleanupPage() {
       items={[
         { key: 'regular', label: '日常清理', children: regularCleanup },
         { key: 'force-date', label: '按日期强制清理', children: forceCleanup },
+        { key: 'shipping', label: '发货单 PDF 清理', children: <ShippingCleanup /> },
         { key: 'db-backup', label: '服务器DB下载', children: <DatabaseBackupPage /> }
       ]}
     />

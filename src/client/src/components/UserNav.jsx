@@ -206,7 +206,8 @@ export default function UserNav() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', minWidth: 0, fontSize: 14, color: colors.muted }}>
             <span style={{ flexShrink: 0 }}>登录用户：</span>
-            <span title={localStorage.getItem('username') || '-'} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: 700, color: colors.text }}>{localStorage.getItem('username') || '-'}</span>
+            <button type="button" title={localStorage.getItem('username') || '-'} onClick={() => navigate('/shipping')}
+              style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', font: 'inherit', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: 700, color: colors.text }}>{localStorage.getItem('username') || '-'}</button>
           </div>
           <Button size="mini" fill="outline" color="primary" style={{ flexShrink: 0, whiteSpace: 'nowrap' }} onClick={logout}>退出</Button>
           {policySettings?.canConfigure && (

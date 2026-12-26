@@ -14,6 +14,7 @@ logs/*.patch
 
 .claude/
 
+data/shipping/
 data/*.db
 data/*.db.*
 data/*.sqlite

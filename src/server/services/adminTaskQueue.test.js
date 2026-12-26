@@ -9,8 +9,8 @@ const { getBatchPreparationStats } = require('./batchTaskQueue');
 
 async function run() {
   const raw = new Database(':memory:');
-  raw.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
-    INSERT INTO users VALUES (1, 'user1');
+  raw.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT);
+    INSERT INTO users VALUES (1, 'user1','user'), (2, 'admin','admin');
     CREATE TABLE config (key TEXT, value TEXT);
     CREATE TABLE products (product_id TEXT PRIMARY KEY, product_url TEXT, current_price INTEGER,
       buyout_price INTEGER, end_time TEXT);
@@ -34,7 +34,7 @@ async function run() {
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const url = `http://127.0.0.1:${server.address().port}/api/admin/tasks/queue`;
-  const token = role => jwt.sign({ id: 1, role }, require('../../config').jwtSecret);
+  const token = role => jwt.sign({ id: role === 'admin' ? 2 : 1, role }, require('../../config').jwtSecret);
   const request = (query = '', role = 'admin') => fetch(url + query, {
     headers: { Authorization: `Bearer ${token(role)}` }
   });

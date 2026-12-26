@@ -36,6 +36,7 @@ function loadBackgroundForTest(overrides = {}) {
   const sandbox = {
     console: overrides.console || console,
     globalThis: {
+      executePostage: overrides.executePostage,
       __G_DAIPAI_TRANSACTION_START_ENABLED__: overrides.transactionStartEnabled,
       __G_DAIPAI_RANDOM__: overrides.random
     },
@@ -11972,6 +11973,35 @@ async function testYahooMessagesRunWhileWorkflowIsBusy() {
   await workflow;
 }
 
+async function testPostageYieldsWithoutClaimingAnotherLabel() {
+  const polls = [];
+  const order = [];
+  const api = loadBackgroundForTest({
+    disableAutoStart: true,
+    executePostage: async (job, request, serviceYahooQueue) => {
+      order.push('postal-start');
+      assert.equal(await api.runYahooMessageJobs(), 0);
+      await serviceYahooQueue();
+      order.push('postal-finish');
+    },
+    fetch: async url => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/yahoo-messages/jobs')) {
+        polls.push(u.searchParams.has('shipping'));
+        const jobs = polls.length === 1 ? [{ jobType: 'shipping' }] :
+          polls.length === 2 ? [{ jobType: 'price-check', productId: 'z123456789', requestId: 'check' }] : [];
+        return { ok: true, json: async () => ({ jobs }) };
+      }
+      if (u.pathname.endsWith('/fleamarket-price-check/status')) order.push('price-check');
+      return { ok: true, json: async () => ({ success: true }) };
+    },
+    tabs: { create: async () => { throw Error('mock price page unavailable'); } }
+  });
+  await api.runYahooMessageJobs();
+  assert.deepEqual(polls, [true, false, true]);
+  assert.deepEqual(order, ['postal-start', 'price-check', 'postal-finish']);
+}
+
 async function testYahooMessagesDoNotOverlapTheirOwnClaim() {
   let finishMessageFetch;
   let messageFetchCount = 0;
@@ -12305,6 +12335,7 @@ await testMessageMouseFallbackDoesNotStealWorkflowFocus();
   await testManualOrderImportPreservesStoreTypeFromWonRowWhenSnapshotOmitsType();
   await testYahooMessagesRunWhileWorkflowIsBusy();
   await testYahooMessagesDoNotOverlapTheirOwnClaim();
+  await testPostageYieldsWithoutClaimingAnotherLabel();
   await testBuyoutPendingFinalStaysBiddingForWonSync();
   testWorkerIntervalConfigReschedulesPollingTimer();
 }

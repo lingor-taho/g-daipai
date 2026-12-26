@@ -1,0 +1,264 @@
+.shipping-ui {
+  --ink: var(--client-text, #172638);
+  --line: var(--client-border, #dce4ed);
+  --accent: var(--client-accent, #1768d1);
+  --paper: var(--client-card, #fff);
+  --soft: var(--client-card-soft, #f6f8fb);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 12px auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: var(--paper);
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  padding: 14px;
+}
+.shipping-ui * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.shipping-ui fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.shipping-ui button,
+.shipping-ui input:not([type='checkbox']),
+.shipping-ui select {
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--ink);
+  background: var(--paper);
+  max-width: 100%;
+}
+.shipping-ui input:not([type='checkbox']),
+.shipping-ui select {
+  width: 100%;
+  display: block;
+}
+.shipping-ui input[type='checkbox'] {
+  accent-color: var(--accent);
+  vertical-align: middle;
+  width: 16px;
+  height: 16px;
+}
+.shipping-ui button,
+.shipping-ui .recover,
+.shipping-ui summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.shipping-ui button:hover {
+  border-color: var(--accent);
+}
+.shipping-ui button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.shipping-ui button.main {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+  font-weight: 600;
+}
+.shipping-ui .danger {
+  color: #c53030;
+}
+.shipping-ui h3 {
+  margin: 14px 0 8px;
+  font-size: 16px;
+}
+.shipping-ui small {
+  display: block;
+  color: var(--client-muted, #5d7085);
+  font-size: 12px;
+}
+.ship-tabs,
+.ship-bar,
+.ship-recent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0;
+}
+.ship-tabs {
+  margin: 0 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.ship-tabs button {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  color: var(--ink);
+}
+.ship-tabs .selected {
+  border-bottom-color: var(--accent);
+  font-weight: bold;
+  color: var(--accent);
+}
+.ship-tabs button:nth-child(3),
+.ship-bar strong + button {
+  margin-left: auto;
+}
+.ship-panel {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+  margin: 12px 0;
+  background: var(--soft);
+}
+.ship-panel p {
+  margin: 6px 0;
+}
+.ship-grid,
+.ship-entry {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.ship-entry {
+  grid-template-columns: 2fr 1fr 0.75fr auto;
+  align-items: end;
+  gap: 6px;
+}
+.ship-bar.item {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.ship-bar.item span {
+  margin-left: auto;
+}
+.ship-bar.filter input,
+.ship-bar.filter select {
+  flex: 1 1 115px;
+  width: auto;
+}
+.ship-recent button {
+  text-align: left;
+  font-size: 13px;
+}
+.ship-error {
+  position: sticky;
+  top: 0;
+  background: #fff2e8;
+  color: #9d3411;
+  padding: 8px;
+  z-index: 1;
+}
+.shipping-ui table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+  text-align: left;
+}
+.shipping-ui td,
+.shipping-ui th {
+  padding: 9px 5px;
+  border-bottom: 1px solid var(--line);
+}
+.shipping-ui th {
+  background: var(--soft);
+  white-space: nowrap;
+}
+.shipping-ui td.goods {
+  min-width: 115px;
+}
+.shipping-ui td button {
+  font-size: 12px;
+  padding: 4px 6px;
+}
+.shipping-ui em {
+  display: inline-block;
+  white-space: nowrap;
+  color: #1265ae;
+  background: #e5f4ff;
+  font-style: normal;
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+.shipping-ui em.s0 {
+  color: #935606;
+  background: #fff0d6;
+}
+.shipping-ui em.s2 {
+  color: #6032a1;
+  background: #f4eeff;
+}
+.shipping-ui em.s3 {
+  color: #12674b;
+  background: #d7f7e6;
+}
+@media (max-width: 1050px) {
+  .shipping-ui {
+    padding: 9px;
+  }
+  .shipping-ui table,
+  .shipping-ui tbody {
+    display: block;
+  }
+  .shipping-ui thead {
+    display: none;
+  }
+  .shipping-ui tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    border: 1px solid var(--line);
+    padding: 10px;
+    margin: 10px 0;
+    border-radius: 8px;
+  }
+  .shipping-ui td {
+    display: block;
+    border: 0;
+    padding: 0;
+    max-width: 100%;
+  }
+  .shipping-ui td:empty {
+    display: none;
+  }
+  .shipping-ui td.goods {
+    width: 100%;
+    padding: 8px 0;
+    border-block: 1px solid var(--line);
+  }
+  .shipping-ui td:nth-last-child(3) {
+    font-size: 12px;
+    color: var(--client-muted, #5d7085);
+  }
+  .shipping-ui td:last-child {
+    margin-left: auto;
+  }
+}
+@media (max-width: 480px) {
+  .ship-entry {
+    grid-template-columns: 1fr 1fr auto;
+  }
+  .ship-entry label:first-child {
+    grid-column: 1/-1;
+  }
+  .ship-grid {
+    gap: 6px;
+  }
+  .ship-panel {
+    padding: 8px;
+  }
+  .shipping-ui button {
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+  .shipping-ui input:not([type='checkbox']),
+  .shipping-ui select {
+    font-size: 16px;
+    padding: 6px;
+  }
+}

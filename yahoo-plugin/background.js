@@ -40,6 +40,7 @@ let monitorRunning = false;
 let workflowRunning = false;
 let yahooMessagesRunning = false;
 let preferFleamarketNegotiation = false;
+let preferPostage = false;
 const yahooMessageTabOwners = new Map();
 let manualVerificationFlowActive = false;
 let manualVerificationTabId = null;
@@ -1185,10 +1186,11 @@ async function updatePaymentStatus(payload) {
   });
 }
 
-async function fetchYahooMessageJobs() {
+async function fetchYahooMessageJobs(allowPostage = true) {
   try {
     const preference = preferFleamarketNegotiation ? '&preferNegotiation=1' : '';
-    const data = await yahooMessageApiJson('/api/plugin/yahoo-messages/jobs?limit=1&includeNegotiation=1&includePriceCheck=1' + preference);
+    const shipping = allowPostage && globalThis.executePostage ? '&shipping=1' + (preferPostage ? '&preferShipping=1' : '') : '';
+    const data = await yahooMessageApiJson('/api/plugin/yahoo-messages/jobs?limit=1&includeNegotiation=1&includePriceCheck=1' + preference + shipping);
     return Array.isArray(data.jobs) ? data.jobs : [];
   } catch (error) {
     // Reload creates a new instance; the previous heartbeat expires after 45s.
@@ -9289,6 +9291,23 @@ async function executeFleamarketPriceCheckJob(job) {
 }
 
 async function runYahooMessageJobs() {
+  async function executeYahooJob(job) {
+    if (job.jobType === 'negotiate') await executeFleamarketNegotiationJob(job);
+    else if (job.jobType === 'price-check') await executeFleamarketPriceCheckJob(job);
+    else await executeYahooMessageJob(job);
+    preferFleamarketNegotiation = job.jobType !== 'negotiate' && job.jobType !== 'price-check';
+  }
+  // A long postal form must not consume the 60s price-check queue lifetime.
+  // Keep the same queue lock, pause postal clicks and never claim another label here.
+  async function serviceYahooQueue() {
+    try {
+      if (await hasPendingManualVerification()) return;
+      const [next] = await fetchYahooMessageJobs(false);
+      if (next && next.jobType !== 'shipping') await executeYahooJob(next);
+    } catch (error) {
+      logBackgroundIssue('[Yahoo Bid] Message poll during shipping failed:', error);
+    }
+  }
   if (yahooMessagesRunning) return 0;
   yahooMessagesRunning = true;
   let processed = 0;
@@ -9299,10 +9318,14 @@ async function runYahooMessageJobs() {
       const jobs = await fetchYahooMessageJobs();
       if (!jobs.length) break;
       for (const job of jobs) {
-        if (job.jobType === 'negotiate') await executeFleamarketNegotiationJob(job);
-        else if (job.jobType === 'price-check') await executeFleamarketPriceCheckJob(job);
-        else await executeYahooMessageJob(job);
-        preferFleamarketNegotiation = job.jobType !== 'negotiate' && job.jobType !== 'price-check';
+        if (job.jobType === 'shipping') {
+          preferPostage = false;
+          await globalThis.executePostage(job, yahooMessageApiJson, serviceYahooQueue);
+          processed += 1;
+          continue;
+        }
+        preferPostage = true;
+        await executeYahooJob(job);
         processed += 1;
       }
     }

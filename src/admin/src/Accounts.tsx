@@ -1,9 +1,10 @@
 import { ProTable } from '@ant-design/pro-components';
 import { useRef, useState } from 'react';
-import { Button, Form, Input, Modal, Popconfirm, Space, Tag, message } from 'antd';
+import { Button, Form, Input, Select, Modal, Popconfirm, Space, Tag, message } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { authHeaders, fetchAdminJson } from './utils/auth';
 
+const labels = { admin:'管理员', warehouse:'仓管', printer:'打单管理' };
 async function saveServerAccount(values: any, id?: number) {
   const res = await fetch(id ? `/api/admin/server-accounts/${id}` : '/api/admin/server-accounts', {
     method: id ? 'PUT' : 'POST',
@@ -40,7 +41,7 @@ export default function ServerAccountsPage() {
 
   function openEdit(row: any) {
     setEditing(row);
-    form.setFieldsValue({ username: row.username, password: '' });
+    form.setFieldsValue({ username: row.username, password: '', role: row.role });
     setModalOpen(true);
   }
 
@@ -62,7 +63,7 @@ export default function ServerAccountsPage() {
 
   const columns = [
     { title: '用户名', dataIndex: 'username' },
-    { title: '类型', dataIndex: 'role', render: () => <Tag color="blue">服务器端</Tag> },
+    { title: '类型', dataIndex: 'role', render: (_: any, row: any) => <Tag color="blue">{labels[row.role]}</Tag> },
     { title: '创建时间', dataIndex: 'created_at', valueType: 'dateTime' },
     {
       title: '操作',
@@ -116,6 +117,9 @@ export default function ServerAccountsPage() {
         destroyOnClose
       >
         <Form form={form} layout="vertical" preserve={false}>
+          <Form.Item name="role" label="后台角色" initialValue="printer" rules={[{ required:true }]}>
+            <Select options={Object.entries(labels).map(([value,label]) => ({value,label}))} />
+          </Form.Item>
           <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}>
             <Input />
           </Form.Item>

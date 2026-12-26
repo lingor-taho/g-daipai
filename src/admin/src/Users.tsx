@@ -168,7 +168,7 @@ export default function UsersPage() {
                 if (result.requiresConfirmation) {
                   Modal.confirm({
                     title: '该用户还有订单、任务未清空，需要一起删除吗？',
-                    content: `任务 ${result.taskCount} 条，订单 ${result.orderCount} 条。确认后删除该用户及其全部关联数据。`,
+                    content: `任务 ${result.taskCount} 条，订单 ${result.orderCount} 条。${result.shipmentCount ? '另有 ' + result.shipmentCount + ' 张国际发货单及相关 PDF，也将一并删除。' : ''}确认后删除该用户及其全部关联数据。`,
                     okText: '一起删除', cancelText: '取消', okButtonProps: { danger: true },
                     onOk: async () => {
                       try {

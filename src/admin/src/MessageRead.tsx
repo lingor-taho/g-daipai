@@ -145,7 +145,7 @@ export default function MessageReadPage() {
   const filterBox = Form.useWatch('boxNumber', form);
   const [boxNumbers, setBoxNumbers] = useState<number[]>([]);
   const [boxRevision, setBoxRevision] = useState(0);
-  const [boxEditor, setBoxEditor] = useState<{ row: any; numbers: number[] } | null>(null);
+  const [boxEditor, setBoxEditor] = useState<{ row: any; numbers: number[]; nextNumber: number } | null>(null);
   const [boxChoice, setBoxChoice] = useState<number | 'new' | 'clear'>();
   const [savingBox, setSavingBox] = useState(false);
   const editorSequence = useRef(0);
@@ -186,8 +186,8 @@ export default function MessageReadPage() {
         message.warning('订单归属已变化，请刷新');
         return;
       }
-      setBoxChoice(row.box_number ?? undefined);
-      setBoxEditor({ row, numbers: data.numbers });
+      setBoxChoice(data.numbers.includes(row.box_number) ? row.box_number : undefined);
+      setBoxEditor({ row, numbers: data.numbers, nextNumber: data.nextNumber });
     } catch (error: any) {
       message.error(error.message || '箱号加载失败');
     }
@@ -527,7 +527,7 @@ export default function MessageReadPage() {
               placeholder="请选择箱号" onChange={setBoxChoice} disabled={savingBox}
               options={[
                 ...boxEditor.numbers.map(value => ({ value, label: `${value}号箱` })),
-                { value: 'new', label: `＋ 新增${(boxEditor.numbers[boxEditor.numbers.length - 1] || 0) + 1}号箱` },
+                { value: 'new', label: `＋ 新增${boxEditor.nextNumber}号箱` },
                 ...(boxEditor.row.box_number == null ? [] : [{ value: 'clear', label: '取消装箱' }])
               ]} />
           </Space>

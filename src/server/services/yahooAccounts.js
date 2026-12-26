@@ -17,6 +17,7 @@ function ensureSchema(raw) {
   const add = (table, column, definition) => {
     if (!raw.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   };
+  // Take the write lock before schema reads so concurrent starters cannot deadlock on lock upgrade.
   raw.transaction(() => {
     for (const [column, definition] of Object.entries({
       is_primary: 'INTEGER NOT NULL DEFAULT 0', priority: 'INTEGER NOT NULL DEFAULT 100',
@@ -73,7 +74,7 @@ function ensureSchema(raw) {
         SELECT ?,value,updated_at FROM config WHERE key=?`).run(scope.configKey(key, primary.id), key);
       raw.prepare("INSERT INTO config(key,value) VALUES('yahoo_account_state_migrated','1')").run();
     }
-  })();
+  }).immediate();
   scope.installAccountIsolation(raw);
 }
 
