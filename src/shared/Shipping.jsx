@@ -395,7 +395,7 @@ function PdfButton({ request, row, run }) {
   );
 }
 
-export default function ShippingPage({ staff = false, owner = '', back }) {
+export default function ShippingPage({ staff = false, owner = '', back, UserPicker }) {
   const [screen, setScreen] = useState('list');
   const [uid, setUid] = useState(owner);
   const [users, setUsers] = useState([]);
@@ -544,23 +544,16 @@ export default function ShippingPage({ staff = false, owner = '', back }) {
               <button onClick={() => go('list')}>返回列表</button>
             </div>
             {staff && (
-              <label>
-                所属用户
-                <select
-                  value={uid}
-                  onChange={(e) => {
-                    setUid(e.target.value);
-                    setNotice('');
-                  }}
-                >
-                  <option value="">请选择用户名</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.username}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <UserPicker
+                key={screen}
+                users={users}
+                value={uid}
+                disabled={busy}
+                onChange={(id) => {
+                  setUid(id);
+                  setNotice('');
+                }}
+              />
             )}
             {uid && (
               <Composer

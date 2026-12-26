@@ -1,6 +1,6 @@
-// Click the site's login link in MAIN without sending credentials or job data
-// across the extension boundary. Only the original login form may submit once.
-function submitPostageLogin() {
+// The MAIN world checks the site's scripts and clicks its original link.
+// Credentials are never passed as arguments to MAIN or to the shipping API.
+function submitPostageLogin(prepareOnly = false) {
   if (!/^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//.test(location.href))
     return { error: '邮政页面地址异常' };
   const form = document.querySelector('form#M010000');
@@ -26,6 +26,7 @@ function submitPostageLogin() {
   const password = form.elements.namedItem('loginBean.pw');
   if (!(email instanceof HTMLInputElement) || !(password instanceof HTMLInputElement) ||
       password.type !== 'password' || email.matches(':disabled') || password.matches(':disabled')) return null;
+  if (prepareOnly) return 'readyToFill';
   // Only test the current DOM values locally. A saved-password preview alone
   // does not mean the form will send a password.
   const hasEmail = email.value.trim() !== '';
@@ -38,6 +39,61 @@ function submitPostageLogin() {
   } catch {
     return { error: '点击邮政登录链接失败，请检查页面提示' };
   }
+}
+
+// Run only in the isolated world of the exact document checked above.
+function fillPostageLogin(login) {
+  const refused = { error: '邮政登录页或表单不匹配，已停止填写' };
+  if (window.top !== window || location.origin !== 'https://www.int-mypage.post.japanpost.jp' ||
+      location.pathname !== '/mypage/M010000.do') return refused;
+  const form = document.querySelector('form#M010000');
+  if (!form || form !== document.forms[0] || form.method !== 'post' || form.dataset.postageLogin ||
+      form.dataset.postageSwitching || form.elements.namedItem('localeSel')?.value !== 'ja') return refused;
+  const dest = new URL(form.action);
+  if (dest.origin !== location.origin || dest.pathname !== location.pathname) return refused;
+  const email = form.elements.namedItem('loginBean.id');
+  const password = form.elements.namedItem('loginBean.pw');
+  if (email?.id !== 'M010000_loginBean_id' || password?.id !== 'M010000_loginBean_pw' ||
+      !['text', 'email'].includes(email.type) || password.type !== 'password' ||
+      [email, password].some(el => el.matches(':disabled') || el.readOnly || !form.contains(el))) return refused;
+  if (!login.email || !login.password ||
+      (email.maxLength >= 0 && login.email.length > email.maxLength) ||
+      (password.maxLength >= 0 && login.password.length > password.maxLength))
+    return { error: '请核对本机邮政登录设置' };
+  email.value = login.email;
+  password.value = login.password;
+  if (email.value !== login.email || password.value !== login.password)
+    return { error: '邮政登录信息填写失败，未提交' };
+  return 'filled';
+}
+
+async function runPostageLogin(tabId, cancelled, attempt) {
+  const execute = (target, world, func, args) => chrome.scripting.executeScript({ target, world, func, args });
+  if (attempt.chromeOnly) return execute({ tabId }, 'MAIN', submitPostageLogin, []);
+  const ready = await execute({ tabId }, 'MAIN', submitPostageLogin, [true]);
+  if (ready[0]?.result !== 'readyToFill') return ready;
+  const documentId = ready[0].documentId;
+  if (!documentId) throw Error('无法确认邮政登录页，请更新 Chrome');
+  const target = { tabId, documentIds: [documentId] };
+  const setup = '无法读取本机邮政登录设置，请在服务器运行 setup-postage-login.bat 并核对插件 ID';
+  let login;
+  try {
+    login = await chrome.runtime.sendNativeMessage('com.gdaipai.postage', { action: 'postage-login' });
+    if (typeof login?.email !== 'string' || !login.email || typeof login.password !== 'string' || !login.password)
+      throw Error(setup);
+  } catch (err) {
+    // Keep existing Chrome-only installations working until the host is installed.
+    if (!/specified native messaging host not found/i.test(err.message)) throw Error(setup);
+    if (cancelled()) throw Error('邮政登录已停止');
+    attempt.chromeOnly = true;
+    return execute(target, 'MAIN', submitPostageLogin, []);
+  }
+  if (cancelled()) throw Error('邮政登录已停止');
+  const filled = await execute(target, 'ISOLATED', fillPostageLogin, [login])
+    .catch(() => { throw Error('邮政登录页面已变化，未提交'); });
+  if (filled[0]?.result?.error) return filled;
+  if (filled[0]?.result !== 'filled' || cancelled()) throw Error('邮政登录已停止');
+  return execute(target, 'MAIN', submitPostageLogin, []);
 }
 
 // Run only known site commands in MAIN, without the shipment or claim token.
@@ -634,6 +690,7 @@ async function executePostage(job, api, serviceYahooQueue) {
     let deadline = Date.now() + timeout;
     let missingFields;
     let emptyChecks = 0;
+    const loginAttempt = {};
     while (Date.now() < deadline) {
       if (invalid) throw Error('任务已撤销或连接中断');
       if (serviceYahooQueue && Date.now() >= nextPoll && action !== 'register' && action !== 'deleteDialog') {
@@ -655,13 +712,14 @@ async function executePostage(job, api, serviceYahooQueue) {
         throw Error('邮政页面已离开');
       if (['results', 'address', 'register'].includes(action)) await status('heartbeat');
       let script = { func: postagePage, args: [action, form, param] };
-      if (action === 'submitLogin') script = { world: 'MAIN', func: submitPostageLogin, args: [] };
       if (action === 'openSender') script = { world: 'MAIN', func: openPostageSender, args: [] };
       if (action === 'advanceRecipient')
         script = { world: 'MAIN', func: advancePostageRecipient, args: [param] };
       let timer;
       const result = await Promise.race([
-        chrome.scripting.executeScript({ target: { tabId: tab.id }, ...script }),
+        action === 'submitLogin'
+          ? runPostageLogin(tab.id, () => invalid || Date.now() >= deadline, loginAttempt)
+          : chrome.scripting.executeScript({ target: { tabId: tab.id }, ...script }),
         new Promise((_, reject) => {
           timer = setTimeout(
             () => reject(Error('邮政网页无响应，请检查浏览器弹窗')),
@@ -692,7 +750,7 @@ async function executePostage(job, api, serviceYahooQueue) {
       await wait(450);
     }
     if (action === 'loginJapanese') throw Error('切换日语后未等到日文登录页，请检查邮政页面');
-    if (missingFields) throw Error('邮政表单的' + missingFields + '仍为空，未点击登录。请在保留页登录后重新排队');
+    if (missingFields) throw Error('邮政表单的' + missingFields + '仍为空，未点击登录。请运行 setup-postage-login.bat 设置邮政账号');
     if (action === 'submitLogin') throw Error('邮政日文登录表单或登录脚本未就绪，请核对页面');
     if (action === 'senderReady') throw Error('执行「送り状作成」后未检测到寄件人选择页，请检查邮政页面提示');
     if (action === 'typeReady') throw Error('执行收件地址「次へ」后未进入物流方式页，请检查邮政页面提示');
@@ -873,4 +931,4 @@ async function executePostage(job, api, serviceYahooQueue) {
 globalThis.executePostage = executePostage;
 globalThis.closeIdlePostageTab = closeIdlePostageTab;
 if (typeof module !== 'undefined')
-  module.exports = { submitPostageLogin, openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate, executePostage };
+  module.exports = { submitPostageLogin, fillPostageLogin, openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate, executePostage };

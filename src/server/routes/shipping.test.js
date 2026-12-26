@@ -75,6 +75,25 @@ async function browserCheck() {
     assert.equal(bounds.length, 7);
     assert(bounds.every((row, i) => !i || row.top >= bounds[i - 1].bottom), 'One address field per row');
   }
+  async function chooseUser(page, id) {
+    const picker = page.getByRole('button', { name: '所属用户' });
+    await picker.click();
+    const search = page.getByPlaceholder('搜索用户');
+    await search.waitFor();
+    assert.equal(await search.inputValue(), '');
+    await search.fill('non-existing-user');
+    await page.getByText('未找到用户', { exact: true }).waitFor();
+    await search.fill(' YER' + id + ' ');
+    const result = page.getByRole('dialog').getByRole('button', { name: /^buyer\d+$/ });
+    await result.first().waitFor();
+    assert.equal(await result.count(), 1);
+    assert.equal(await result.innerText(), 'buyer' + id);
+    if (process.env.SHIPPING_PREVIEW && page.viewportSize().width < 500)
+      await page.screenshot({ path: '.test-artifacts/shipping-picker.png', animations: 'disabled' });
+    await result.click();
+    await search.waitFor({ state: 'hidden' });
+    assert.equal(await picker.innerText(), 'buyer' + id);
+  }
   try {
     const p = await pageFor(1, 360, '/won');
     await p.locator('button[title=buyer1]').click();
@@ -105,13 +124,15 @@ async function browserCheck() {
     await admin.getByText('shirt · 600 円 × 2').waitFor();
     if (process.env.SHIPPING_PREVIEW) await admin.screenshot({ path: '.test-artifacts/shipping-staff.png' });
     assert.equal(await admin.getByText('查询订单').count(), 0);
+    await admin.setViewportSize({ width: 390, height: 844 });
     await admin.getByText('地址管理', { exact: true }).click();
-    await admin.getByLabel('所属用户').selectOption('1');
+    await chooseUser(admin, 1);
     await admin.getByText('编辑', { exact: true }).first().click();
     await checkAddressRows(admin);
     await admin.getByText('返回列表', { exact: true }).click();
     await admin.getByText('＋ 创建发货单').click();
-    await admin.getByLabel('所属用户').selectOption('1');
+    await chooseUser(admin, 1);
+    await admin.setViewportSize({ width: 1320, height: 860 });
     const date = admin.getByLabel(/发货日期/);
     await date.waitFor();
     const dates = dispatchDates();
@@ -120,7 +141,7 @@ async function browserCheck() {
     await date.selectOption(dates[0]);
     await admin.getByText('shirt · 600 円 × 2').click();
     assert.equal(await admin.getByLabel('物品名称').inputValue(), 'shirt');
-    await admin.getByLabel('所属用户').selectOption('2');
+    await chooseUser(admin, 2);
     assert.equal(await admin.getByLabel('物品名称').inputValue(), '');
     assert.equal(await date.inputValue(), dates[1]);
     await date.selectOption(dates[6]);

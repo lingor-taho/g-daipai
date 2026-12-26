@@ -1,7 +1,8 @@
 // Local fixtures only. All browser requests, including Japan Post URLs, are intercepted.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { submitPostageLogin, openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate } = require('./postage');
+const { submitPostageLogin, fillPostageLogin, openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate } = require('./postage');
+const fixtureLogin = { email: 'sample@example.invalid', password: 'fixture' };
 const url = 'https://www.int-mypage.post.japanpost.jp/mypage/M010000.do';
 const emsNotice = {
   type: 'alert',
@@ -162,6 +163,15 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
     },
     clearTimeout: clearImmediate,
     chrome: {
+      runtime: {
+        sendNativeMessage: async (host, message) => {
+          assert.equal(host, 'com.gdaipai.postage');
+          assert.deepEqual({ ...message }, { action: 'postage-login' });
+          if (login.nativeFailed) throw Error('sensitive test error');
+          if (!login.native) throw Error('Specified native messaging host not found.');
+          return fixtureLogin;
+        }
+      },
       debugger: {
         attach: async () => {
           calls.push('attach');
@@ -201,9 +211,18 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
       },
       scripting: {
         executeScript: async ({ world, func, args, target }) => {
+          if (world === 'ISOLATED' && func.name === 'fillPostageLogin') {
+            assert(login.native && !attached);
+            assert.deepEqual([...target.documentIds], ['login-document']);
+            assert.deepEqual(args[0], fixtureLogin);
+            calls.push('filled');
+            return [{ result: 'filled' }];
+          }
           if (world === 'MAIN') {
             assert.equal(target.tabId, 1);
             if (func.name === 'submitPostageLogin') {
+              if (args[0] === true) return [{ documentId: 'login-document', result: 'readyToFill' }];
+              if (login.native || target.documentIds) assert.deepEqual([...target.documentIds], ['login-document']);
               assert.equal(args.length, 0);
               assert(!attached);
               calls.push('submitLogin');
@@ -277,6 +296,7 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
   };
   vm.runInNewContext(require('fs').readFileSync(require.resolve('./postage'), 'utf8'), context);
   await context.executePostage({ ...base, method: '航空', dispatchDate }, async (path, init) => {
+    if (typeof init.body === 'string') assert(!init.body.includes(fixtureLogin.password) && !init.body.includes(fixtureLogin.email));
     if (path.includes('/pdf?')) {
       if (login.pdfFailed) throw Object.assign(Error('upload rejected'), { status: 409 });
       assert.equal(init.headers['X-Yahoo-Claim'], 'test');
@@ -301,10 +321,18 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
   if (login.navigatedAway) currentUrl = 'https://auctions.yahoo.co.jp/';
   await context.closeIdlePostageTab();
   await context.closeIdlePostageTab();
-  const keepLogin = login.noFill || login.localeStuck || login.stuck || login.rejected;
+  const keepLogin = login.noFill || login.localeStuck || login.stuck || login.rejected || login.nativeFailed;
   assert.deepEqual(removed, keepLogin || login.pdfFailed || login.navigatedAway ? [] : [1]);
   assert.equal(session.shippingTab, undefined);
   assert.equal(session.shippingLoginTab, keepLogin ? 1 : undefined);
+  if (login.nativeFailed) {
+    assert.match(failure, /setup-postage-login/);
+    assert(!failure.includes('sensitive') && !calls.includes('loginSubmitted'));
+    return;
+  }
+  if (login.native)
+    assert.deepEqual(calls.filter(c => c === 'filled' || c === 'loginSubmitted'),
+      ['filled', 'loginSubmitted', 'filled', 'loginSubmitted']);
   assert.equal(calls.filter(c => c === 'activate').length, login.noFill || login.slow ? 1 : 0);
   assert.equal(calls.filter(c => c === 'restore').length, login.slow && !login.userSwitched ? 1 : 0);
   if (login.manual) {
@@ -396,6 +424,8 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
   } else assert(!calls.includes('saved'));
 }
 async function run() {
+  await workerScenario(false, null, { native: true, chinese: true });
+  await workerScenario(false, null, { nativeFailed: true });
   await workerScenario(false);
   await workerScenario(false, null, { reuseTab: true });
   await workerScenario(false, null, { navigatedAway: true });
@@ -522,11 +552,15 @@ async function run() {
     await page.setContent(loginForm('ja'));
     await page.evaluate(() => {
       const form = document.forms[0];
-      form.action = '/mypage/M010000.do';
-      form.elements['loginBean.id'].value = 'sample@example.invalid';
-      form.elements['loginBean.pw'].value = 'fixture';
+      form.action = 'https://example.invalid/';
+      form.elements['loginBean.id'].value = 'previous@example.invalid';
       window.submitCommand = cmd => { if (cmd === 'login') form.submit(); };
     });
+    assert.match((await page.evaluate(fillPostageLogin, fixtureLogin)).error, /不匹配/);
+    assert.equal(await page.locator('input[type=password]').inputValue(), '');
+    await page.evaluate(() => { document.forms[0].action = '/mypage/M010000.do'; });
+    assert.equal(await page.evaluate(submitPostageLogin, true), 'readyToFill');
+    assert.equal(await page.evaluate(fillPostageLogin, fixtureLogin), 'filled');
     const [response] = await Promise.all([
       page.waitForNavigation({ url, timeout: 3000 }),
       page.evaluate(submitPostageLogin)

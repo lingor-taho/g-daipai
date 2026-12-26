@@ -21,7 +21,7 @@
 
 2026-12-26 后台桌面侧栏的服务器状态灯右侧用红底白字角标显示全站未发货单数量，随原状态轮询刷新，见 0bw。
 
-2026-12-26 新开邮政页指定日语，仍遇中文则切换语言，邮箱和密码输入框均有值后点击原登录链接，登录受阻时留页，首次登录及打印后重新登录均不接入 Debugger。收件地址页的 EMS 投递范围提示自动确认，见 0bo、0bv。
+2026-12-26 后台发货和地址管理支持模糊搜索所属用户。主号插件使用 Windows 本机加密保存的邮政账号，填写后立即点击原登录链接，登录受阻时留页，首次登录及打印后重新登录均不接入 Debugger。收件地址页的 EMS 投递范围提示自动确认，见 0bo、0bv。
 
 2026-12-26 管理员按日期清理已发货历史单，默认只清 PDF，可选整单清理。未发货删单释放箱号，已发货清理不释放，见 0bu。
 
@@ -409,9 +409,11 @@ orders.task_id      N --- 0/1 tasks.id
 ### 0bo. 日本邮政网页登录与慢跳转
 
 - 中文登录图片的 alt 为「登入」，固定匹配「ログイン」会漏掉。新开任务页指定 request_locale=ja，登录前检查 localeSel，非日文时选择 ja 并触发一次 change，等待新日文登录表单，最长 60 秒。旧表单即使语言值已更新也不点击。日文页跳过切换。登录链接按指令识别，不依赖图片文字。
-- 远程桌面断开时可能出现坐标点击未送达。首次登录和印刷结束后重新登录都在网页 MAIN 环境对原登录链接调用一次 click()，由邮政页面执行原有脚本。不模拟鼠标、不激活窗口、不回传或记录凭据。仅进入制单菜单后才连接 Debugger，用于弹窗和 PDF，印刷结束前断开。
+- 远程桌面断开时可能出现坐标点击未送达。首次登录和印刷结束后重新登录都在网页 MAIN 环境对原登录链接调用一次 click()，由邮政页面执行原有脚本。不模拟鼠标、不激活窗口、不将凭据发送到业务 API 或写入日志。仅进入制单菜单后才连接 Debugger，用于弹窗和 PDF，印刷结束前断开。
+- 在主号 Chrome 使用的 Windows 账户下运行根目录 setup-postage-login.bat，填写 chrome://extensions 中的插件 ID、邮政邮箱和密码。脚本通过 .NET Framework 4.x 编译程序，仅向当前用户注册 com.gdaipai.postage。%LOCALAPPDATA%\g-daipai\JapanPost 下的 login.dat 用 DPAPI CurrentUser 保护。重启 Chrome、重载插件无须重填，换 Windows 账户、插件 ID 或密码时需重设。设置窗口支持清除。
+- 邮政表单就绪后通过 nativeMessaging 取用设置，锁定标签和文档，仅向指定日本邮政 HTTPS 登录页的同源 POST 表单填入，核实后立即点击。读取异常停止，未安装本机程序时兼容旧 Chrome 填充。
 - 最长等 30 秒确认登录脚本就绪，在页面内直接判断 loginBean.id 和 loginBean.pw 的 value 非空，不修改 required 或依赖 willValidate。仅有 Chrome 自动填充样式时不提交，超时只提示哪个字段为空。连续四次未填好时选中邮政标签一次，登录成功且仍停留在此标签时恢复同窗口原标签。提交前标记原表单，最多等 75 秒进入菜单。原页面慢跳转、返回登录页或脚本执行异常均不重复提交，沿用原心跳及 Yahoo 队列。
-- 本项只更新主号插件 postage.js 并重载。登录阶段中断的原单可重新排队。实际 Chrome 密码自动填充、原生提示和登录跳转待现场确认。
+- 后台创建发货单及地址管理点击所属用户，输入部分用户名搜索，忽略前后空白及英文大小写。发布后台 dist。主号更新插件 manifest.json、postage.js 并重载，按上文配置本机登录。登录阶段中断的原单可重新排队，真实服务器断开远程后的邮政操作待验收。
 
 ### 0bn. 后台指定邮政发货日期及邮政默认选项
 
@@ -1607,7 +1609,7 @@ GET /api/plugin/diagnostics?type=trusted_input
 
 ### 2026-12-26 邮政登录语言与地址确认
 
-邮政登录直接检查两个输入框的值并点击一次原登录链接，登录受阻留页，人工登录后可复用菜单，登录阶段不依赖鼠标和 Debugger。英国等目的地的 EMS 提示自动确认，不更改所选物流方式，详见 0bo、0bv。
+后台发货和地址管理共用用户搜索。Windows 本机加密保存邮政设置，主号插件填写邮箱密码并点击一次原登录链接，登录受阻留页，人工登录后可复用菜单，登录阶段不依赖鼠标和 Debugger。英国等目的地的 EMS 提示自动确认，不更改所选物流方式，详见 0bo、0bv。
 
 ### 2026-12-26 清理已发货历史单
 
@@ -3279,7 +3281,7 @@ npm run regression
 
 发货版本整体回归使用 `node scripts/run-isolated-regression.cjs`，完成两端构建后再开启 SHIPPING_BROWSER 验证发货页面。
 
-国际发货管理、指定发货日期、邮政默认选项、中日文登录、登录链接点击及离线表单提交、仅显示自动填充时禁止空提交、登录失败留页及人工登录后复用、无 Debugger 登录与慢跳转、菜单、地址簿姓名匹配、连续删除确认、地址跳转、申报校验、空闲标签回收、历史单清理、EMS 投递范围提示与后台未发货单角标（0bl、0bn、0bo、0bp、0bq、0br、0bs、0bt、0bu、0bv、0bw，隔离 SQLite、模拟邮政 DOM、Chrome 及两端构建）
+国际发货管理、指定发货日期、邮政默认选项、后台所属用户模糊查找、Windows DPAPI 持久化和原生消息、中日文登录、登录链接点击及离线表单提交、仅显示自动填充时禁止空提交、登录失败留页及人工登录后复用、无 Debugger 登录与慢跳转、菜单、地址簿姓名匹配、连续删除确认、地址跳转、申报校验、空闲标签回收、历史单清理、EMS 投递范围提示与后台未发货单角标（0bl、0bn、0bo、0bp、0bq、0br、0bs、0bt、0bu、0bv、0bw，隔离 SQLite、模拟邮政 DOM、Chrome 及两端构建）
 
 ```powershell
 npm --prefix src/admin run build
@@ -3291,6 +3293,7 @@ node scripts/run-isolated-regression.cjs src/server/routes/shipmentAlerts.test.j
 node src/admin/src/AdminLayout.display.test.js
 node scripts/run-isolated-regression.cjs src/server/routes/packing.test.js
 node scripts/run-isolated-regression.cjs src/server/services/forceDateCleanup.test.js
+node scripts/postage-login.test.cjs
 node yahoo-plugin/postage.test.js
 node scripts/run-isolated-regression.cjs yahoo-plugin/background.test.js
 node scripts/run-isolated-regression.cjs src/server/routes/agentProductPolicy.submit.test.js
