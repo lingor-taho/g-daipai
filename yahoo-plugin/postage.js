@@ -4,7 +4,12 @@ function submitPostageLogin() {
   if (!/^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//.test(location.href))
     return { error: '邮政页面地址异常' };
   const form = document.querySelector('form#M010000');
-  if (document.readyState !== 'complete' || !form || form.dataset.postageSwitching) return null;
+  if (document.readyState !== 'complete') return null;
+  // A person may finish logging in while the worker waits for autofill.
+  // The menu loop still has to verify the actual shipping menu.
+  if (!form?.elements.namedItem('loginBean.pw') && document.querySelector('img[alt="送り状作成"]'))
+    return 'menuLoaded';
+  if (!form || form.dataset.postageSwitching) return null;
   if (form.dataset.postageLogin) return { error: '邮政登录已提交，已停止重复提交' };
   const locale = form.elements.namedItem('localeSel');
   if (form !== document.forms[0] || locale?.value !== 'ja') return null;
@@ -17,10 +22,10 @@ function submitPostageLogin() {
   if (typeof window.setValue !== 'function' || typeof window.mailSave !== 'function' ||
       typeof window.submitCommand !== 'function') return null;
 
-  // Check native field state only. Never read or return the saved credentials.
+  // Chrome can paint :autofill previews while the form would still submit
+  // empty fields. Check native constraints without reading either credential.
   const filled = el => {
-    if (!(el instanceof HTMLInputElement) || el.disabled) return false;
-    if (el.matches(':autofill')) return true;
+    if (!(el instanceof HTMLInputElement) || !el.willValidate) return false;
     const required = el.required;
     try {
       el.required = true;
@@ -615,6 +620,8 @@ async function executePostage(job, api, serviceYahooQueue) {
   let tab,
     watch,
     heartbeat,
+    loginPending = false,
+    previousTab,
     invalid = false,
     registrationStarted = false,
     complete = false,
@@ -633,6 +640,7 @@ async function executePostage(job, api, serviceYahooQueue) {
   async function page(action, param = null, timeout = 45000) {
     let deadline = Date.now() + timeout;
     let waitingForAutofill = false;
+    let emptyChecks = 0;
     while (Date.now() < deadline) {
       if (invalid) throw Error('任务已撤销或连接中断');
       if (serviceYahooQueue && Date.now() >= nextPoll && action !== 'register' && action !== 'deleteDialog') {
@@ -674,6 +682,15 @@ async function executePostage(job, api, serviceYahooQueue) {
       if (watch?.itemInputError && (action === 'itemSaved' || action === 'date'))
         throw Error('邮政提示申报内容有误，请检查物品页面的红字提示');
       waitingForAutofill = action === 'submitLogin' && value === 'waitingForAutofill';
+      if (waitingForAutofill && ++emptyChecks === 4 && !state.active) {
+        // Give Chrome a visible tab once if background autofill hasn't completed.
+        // Don't focus the OS window or send synthetic input.
+        const [active] = await chrome.tabs.query({ windowId: state.windowId, active: true });
+        if (active && active.id !== tab.id) {
+          previousTab = active;
+          await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+        }
+      }
       if (value && !waitingForAutofill && !(action === 'menu' && value === param)) {
         if (action !== 'pdf' && action !== 'submitLogin') await wait(360);
         return value;
@@ -681,7 +698,7 @@ async function executePostage(job, api, serviceYahooQueue) {
       await wait(450);
     }
     if (action === 'loginJapanese') throw Error('切换日语后未等到日文登录页，请检查邮政页面');
-    if (waitingForAutofill) throw Error('未检测到邮政邮箱和密码都已填好，请检查 Chrome 自动填充');
+    if (waitingForAutofill) throw Error('Chrome 自动填充未完成，未提交。请在保留的邮政页登录后重新排队');
     if (action === 'submitLogin') throw Error('邮政日文登录表单或登录脚本未就绪，请核对页面');
     if (action === 'senderReady') throw Error('执行「送り状作成」后未检测到寄件人选择页，请检查邮政页面提示');
     if (action === 'typeReady') throw Error('执行收件地址「次へ」后未进入物流方式页，请检查邮政页面提示');
@@ -694,8 +711,19 @@ async function executePostage(job, api, serviceYahooQueue) {
     let loginSubmitted = false;
     for (let i = 0; i < 6; i++) {
       const state = await page('menu', previous, previous === 'login' ? 75000 : 45000);
-      if (state === 'ready') return;
+      if (state === 'ready') {
+        loginPending = false;
+        if (previousTab) {
+          const current = await chrome.tabs.get(tab.id);
+          const prior = await chrome.tabs.get(previousTab.id).catch(() => null);
+          if (current.active && prior && prior.windowId === current.windowId)
+            await chrome.tabs.update(prior.id, { active: true }).catch(() => {});
+          previousTab = null;
+        }
+        return;
+      }
       if (state === 'login') {
+        loginPending = true;
         if (loginSubmitted) throw Error('邮政再次要求登录，请核对账号及页面提示');
         if (await page('loginLanguage') === 'switching') await page('loginJapanese', null, 60000);
         await page('submitLogin', null, 30000);
@@ -720,13 +748,18 @@ async function executePostage(job, api, serviceYahooQueue) {
         }),
       18000
     );
-    const prior = (await chrome.storage.session.get('shippingTab')).shippingTab;
+    const { shippingTab, shippingLoginTab } = await chrome.storage.session.get(['shippingTab', 'shippingLoginTab']);
+    const prior = shippingLoginTab || shippingTab;
     const last = prior && (await chrome.tabs.get(prior).catch(() => null));
-    if (last && !last.pendingUrl && /^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\/M010100\.do/.test(last.url)) {
+    if (shippingLoginTab) await chrome.storage.session.remove('shippingLoginTab');
+    const menuPage = /^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\/M010100\.do(?:[?#]|$)/;
+    const loginPage = /^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\/M010000\.do(?:[?#]|$)/;
+    if (last && !last.pendingUrl && (menuPage.test(last.url) || (shippingLoginTab && loginPage.test(last.url)))) {
       tab = last;
-      await chrome.storage.session.remove('shippingTab');
+      loginPending = !!shippingLoginTab;
+      if (shippingTab) await chrome.storage.session.remove('shippingTab');
     } else {
-      if (prior) await closeIdlePostageTab();
+      if (shippingTab) await closeIdlePostageTab();
       tab = await chrome.tabs.create({
         url: 'https://www.int-mypage.post.japanpost.jp/mypage/M010000.do?request_locale=ja',
         active: false
@@ -837,7 +870,9 @@ async function executePostage(job, api, serviceYahooQueue) {
     clearInterval(heartbeat);
     if (watch) await watch.close();
     // An uncertain registration or an unsaved PDF may need manual recovery.
-    if (tab && (complete || !registrationStarted))
+    if (tab && loginPending)
+      await chrome.storage.session.set({ shippingLoginTab: tab.id });
+    else if (tab && (complete || !registrationStarted))
       await chrome.storage.session.set({ shippingTab: tab.id });
   }
 }

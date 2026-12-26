@@ -135,10 +135,11 @@ function summary(method) {
 async function workerScenario(revoke, dispatchDate = null, login = {}) {
   const calls = [];
   let attached = false;
-  const session = login.reuseTab ? { shippingTab: 1 } : {};
+  const session = login.reuseTab ? { shippingTab: 1 } : login.retained ? { shippingLoginTab: 1 } : {};
   const removed = [];
   const menuUrl = url.replace('M010000.do', 'M010100.do?request_locale=ja');
-  let currentUrl = login.reuseTab ? menuUrl : url;
+  let currentUrl = login.reuseTab || login.manual ? menuUrl : url;
+  let activeId = 2;
   let failure, onEvent;
   let clock = Date.parse('2026-12-31T14:59:55Z');
   const postalDates = [];
@@ -186,7 +187,16 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
           calls.push('create-tab');
           return { id: 1 };
         },
-        get: async id => ({ id, status: 'complete', url: currentUrl }),
+        get: async id => ({ id, windowId: 3, active: id === activeId, status: 'complete', url: currentUrl }),
+        query: async options => {
+          assert.deepEqual({ ...options }, { active: true, windowId: 3 });
+          return [{ id: activeId, windowId: 3 }];
+        },
+        update: async (id, options) => {
+          activeId = id;
+          assert.deepEqual({ ...options }, { active: true });
+          calls.push(id === 1 ? 'activate' : 'restore');
+        },
         remove: async id => { removed.push(id); }
       },
       scripting: {
@@ -200,6 +210,7 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
               if (login.noFill || (login.slow && calls.filter(c => c === 'submitLogin').length < 10))
                 return [{ result: 'waitingForAutofill' }];
               calls.push('loginSubmitted');
+              if (login.userSwitched) activeId = 4;
               return [{ result: 'ok' }];
             }
             if (func.name === 'advancePostageRecipient') {
@@ -238,6 +249,8 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
             return [{ result: null }];
           if (['date', 'verify', 'register'].includes(action)) postalDates.push(param);
           if (action === 'menu') {
+            if (login.manual) return [{ result: 'ready' }];
+            if (login.rejected && menus === 1) return [{ result: { error: '邮政登录后返回了登录页' } }];
             if (login.stuck) return [{ result: 'login' }];
             if (login.slow && menus === 1 && calls.filter(c => c === 'menu').length < 85)
               return [{ result: 'login' }];
@@ -283,13 +296,27 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
     clock += 45000;
   });
   assert.deepEqual(removed, []);
-  assert.equal(calls.includes('create-tab'), !login.reuseTab);
+  assert.equal(calls.includes('create-tab'), !login.reuseTab && !login.retained);
   if (!failure) currentUrl = menuUrl;
   if (login.navigatedAway) currentUrl = 'https://auctions.yahoo.co.jp/';
   await context.closeIdlePostageTab();
   await context.closeIdlePostageTab();
-  assert.deepEqual(removed, login.pdfFailed || login.navigatedAway ? [] : [1]);
+  const keepLogin = login.noFill || login.localeStuck || login.stuck || login.rejected;
+  assert.deepEqual(removed, keepLogin || login.pdfFailed || login.navigatedAway ? [] : [1]);
   assert.equal(session.shippingTab, undefined);
+  assert.equal(session.shippingLoginTab, keepLogin ? 1 : undefined);
+  assert.equal(calls.filter(c => c === 'activate').length, login.noFill || login.slow ? 1 : 0);
+  assert.equal(calls.filter(c => c === 'restore').length, login.slow && !login.userSwitched ? 1 : 0);
+  if (login.manual) {
+    assert(!failure && !calls.includes('submitLogin') && calls.includes('saved'));
+    return;
+  }
+  if (login.rejected) {
+    assert.match(failure, /返回了登录页/);
+    assert.equal(calls.filter(c => c === 'loginSubmitted').length, 1);
+    assert(!calls.includes('attach') && !calls.includes('server:submit'));
+    return;
+  }
   if (login.pdfFailed) {
     assert.equal(failure, 'upload rejected');
     assert(calls.includes('server:tracking') && !calls.includes('saved'));
@@ -377,7 +404,11 @@ async function run() {
   await workerScenario(false, '2027-01-04');
   await workerScenario(false, null, { chinese: true });
   await workerScenario(false, null, { chinese: true, slow: true });
+  await workerScenario(false, null, { slow: true, userSwitched: true });
   await workerScenario(false, null, { noFill: true });
+  await workerScenario(false, null, { rejected: true });
+  await workerScenario(false, null, { retained: true, noFill: true });
+  await workerScenario(false, null, { retained: true, manual: true });
   await workerScenario(false, null, { chinese: true, localeStuck: true });
   await workerScenario(false, null, { stuck: true });
   await workerScenario(false, null, { detached: true });
@@ -441,9 +472,16 @@ async function run() {
     assert.equal(await action('loginLanguage'), 'ja');
     assert.deepEqual(await page.evaluate(() => window.commands), []);
     assert.equal(await action('menu'), 'login');
+    // Chrome can match :autofill even though no value is ready to submit.
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('input[name^="loginBean."]')) {
+        el.matches = selector => selector === ':autofill' || Element.prototype.matches.call(el, selector);
+      }
+    });
     assert.equal(await page.evaluate(submitPostageLogin), 'waitingForAutofill');
     await page.locator('[name="loginBean.id"]').fill('test@example.invalid');
     assert.equal(await page.evaluate(submitPostageLogin), 'waitingForAutofill');
+    assert.deepEqual(await page.evaluate(() => window.commands), []);
     assert.equal(await page.locator('form input[required]').count(), 0);
     await page.locator('[name="loginBean.pw"]').fill('fixture');
     await page.evaluate(() => { window.savedMailSave = window.mailSave; window.mailSave = undefined; });
@@ -480,6 +518,8 @@ async function run() {
       <td><a href="javaScript:submitCommand('item');"><img alt="内容品帳"></a></td>
     </tr></table><script>window.actions = []; function submitCommand(cmd) { actions.push(cmd); }</script>`;
     await page.setContent(menu);
+    assert.equal(await page.evaluate(submitPostageLogin), 'menuLoaded');
+    assert.deepEqual(await page.evaluate(() => window.actions), []);
     assert.equal(await action('menu'), 'ready');
     assert.equal(await page.evaluate(openPostageSender), 'ok');
     assert.deepEqual(await page.evaluate(() => window.actions), ['onlineS']);
