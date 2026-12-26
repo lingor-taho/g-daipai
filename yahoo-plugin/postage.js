@@ -1,4 +1,4 @@
-// Run the site's login commands in MAIN without sending credentials or job data
+// Click the site's login link in MAIN without sending credentials or job data
 // across the extension boundary. Only the original login form may submit once.
 function submitPostageLogin() {
   if (!/^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//.test(location.href))
@@ -22,28 +22,21 @@ function submitPostageLogin() {
   if (typeof window.setValue !== 'function' || typeof window.mailSave !== 'function' ||
       typeof window.submitCommand !== 'function') return null;
 
-  // Chrome can paint :autofill previews while the form would still submit
-  // empty fields. Check native constraints without reading either credential.
-  const filled = el => {
-    if (!(el instanceof HTMLInputElement) || !el.willValidate) return false;
-    const required = el.required;
-    try {
-      el.required = true;
-      return !el.validity.valueMissing;
-    } finally {
-      el.required = required;
-    }
-  };
-  if (!filled(form.elements.namedItem('loginBean.id')) || !filled(form.elements.namedItem('loginBean.pw')))
-    return 'waitingForAutofill';
+  const email = form.elements.namedItem('loginBean.id');
+  const password = form.elements.namedItem('loginBean.pw');
+  if (!(email instanceof HTMLInputElement) || !(password instanceof HTMLInputElement) ||
+      password.type !== 'password' || email.matches(':disabled') || password.matches(':disabled')) return null;
+  // Only test the current DOM values locally. A saved-password preview alone
+  // does not mean the form will send a password.
+  const hasEmail = email.value.trim() !== '';
+  const hasPassword = password.value !== '';
+  if (!hasEmail || !hasPassword) return hasEmail ? 'missingPassword' : hasPassword ? 'missingEmail' : 'missingBoth';
   form.dataset.postageLogin = 'submitted';
   try {
-    window.setValue('request_locale', locale.value);
-    window.mailSave('mailS', 'loginBean.id');
-    window.submitCommand('login');
+    links[0].click();
     return 'ok';
   } catch {
-    return { error: '邮政网页执行登录指令失败，请检查页面提示' };
+    return { error: '点击邮政登录链接失败，请检查页面提示' };
   }
 }
 
@@ -639,7 +632,7 @@ async function executePostage(job, api, serviceYahooQueue) {
   let nextPoll = Date.now() + 4000;
   async function page(action, param = null, timeout = 45000) {
     let deadline = Date.now() + timeout;
-    let waitingForAutofill = false;
+    let missingFields;
     let emptyChecks = 0;
     while (Date.now() < deadline) {
       if (invalid) throw Error('任务已撤销或连接中断');
@@ -681,8 +674,9 @@ async function executePostage(job, api, serviceYahooQueue) {
       if (value?.error) throw Error(value.error);
       if (watch?.itemInputError && (action === 'itemSaved' || action === 'date'))
         throw Error('邮政提示申报内容有误，请检查物品页面的红字提示');
-      waitingForAutofill = action === 'submitLogin' && value === 'waitingForAutofill';
-      if (waitingForAutofill && ++emptyChecks === 4 && !state.active) {
+      missingFields = action === 'submitLogin' &&
+        ({ missingPassword: '密码', missingEmail: '邮箱', missingBoth: '邮箱和密码' })[value];
+      if (missingFields && ++emptyChecks === 4 && !state.active) {
         // Give Chrome a visible tab once if background autofill hasn't completed.
         // Don't focus the OS window or send synthetic input.
         const [active] = await chrome.tabs.query({ windowId: state.windowId, active: true });
@@ -691,14 +685,14 @@ async function executePostage(job, api, serviceYahooQueue) {
           await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
         }
       }
-      if (value && !waitingForAutofill && !(action === 'menu' && value === param)) {
+      if (value && !missingFields && !(action === 'menu' && value === param)) {
         if (action !== 'pdf' && action !== 'submitLogin') await wait(360);
         return value;
       }
       await wait(450);
     }
     if (action === 'loginJapanese') throw Error('切换日语后未等到日文登录页，请检查邮政页面');
-    if (waitingForAutofill) throw Error('Chrome 自动填充未完成，未提交。请在保留的邮政页登录后重新排队');
+    if (missingFields) throw Error('邮政表单的' + missingFields + '仍为空，未点击登录。请在保留页登录后重新排队');
     if (action === 'submitLogin') throw Error('邮政日文登录表单或登录脚本未就绪，请核对页面');
     if (action === 'senderReady') throw Error('执行「送り状作成」后未检测到寄件人选择页，请检查邮政页面提示');
     if (action === 'typeReady') throw Error('执行收件地址「次へ」后未进入物流方式页，请检查邮政页面提示');

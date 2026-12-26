@@ -208,7 +208,7 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
               assert(!attached);
               calls.push('submitLogin');
               if (login.noFill || (login.slow && calls.filter(c => c === 'submitLogin').length < 10))
-                return [{ result: 'waitingForAutofill' }];
+                return [{ result: 'missingPassword' }];
               calls.push('loginSubmitted');
               if (login.userSwitched) activeId = 4;
               return [{ result: 'ok' }];
@@ -324,7 +324,7 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
   }
   assert(!attached);
   if (login.noFill) {
-    assert.match(failure, /自动填充/);
+    assert.match(failure, /密码仍为空，未点击登录/);
     assert(!calls.includes('attach') && !calls.includes('loginSubmitted'));
     assert(!calls.includes('server:submit'));
     return;
@@ -446,7 +446,7 @@ async function run() {
           <option value="zh" ${locale === 'zh' ? 'selected' : ''}>中文</option>
           <option value="ja" ${locale === 'ja' ? 'selected' : ''}>日本語</option>
         </select>
-        <input name="loginBean.id"><input type="password" name="loginBean.pw">
+        <input name="loginBean.id" id="M010000_loginBean_id"><input type="password" name="loginBean.pw" id="M010000_loginBean_pw">
         <a href="javaScript:submitCommand('userRegist0');"><img alt="新規会員登録"></a>
         <a href="javaScript:setValue('request_locale',document.forms[0].elements['localeSel'].value);mailSave('mailS','loginBean.id');submitCommand('login');">
           <img alt="${locale === 'zh' ? '登入' : 'ログイン'}" width="59" height="59">
@@ -457,7 +457,7 @@ async function run() {
         function setValue(name, value) { document.forms[0].elements[name].value = value; }
         function mailSave(key, field) { commands.push([key, field]); }
         function submitCommand(cmd) { commands.push(cmd); }
-        document.addEventListener('click', e => commands.push(e.isTrusted));
+        document.onclick = e => commands.push(e.target.querySelector('img')?.alt);
       </script>`;
     await page.setContent(loginForm('zh'));
     assert.equal(await action('menu'), 'login');
@@ -478,38 +478,64 @@ async function run() {
         el.matches = selector => selector === ':autofill' || Element.prototype.matches.call(el, selector);
       }
     });
-    assert.equal(await page.evaluate(submitPostageLogin), 'waitingForAutofill');
+    assert.equal(await page.evaluate(submitPostageLogin), 'missingBoth');
+    await page.locator('[name="loginBean.pw"]').fill('fixture');
+    assert.equal(await page.evaluate(submitPostageLogin), 'missingEmail');
+    await page.locator('[name="loginBean.pw"]').fill('');
     await page.locator('[name="loginBean.id"]').fill('test@example.invalid');
-    assert.equal(await page.evaluate(submitPostageLogin), 'waitingForAutofill');
+    assert.equal(await page.evaluate(submitPostageLogin), 'missingPassword');
     assert.deepEqual(await page.evaluate(() => window.commands), []);
     assert.equal(await page.locator('form input[required]').count(), 0);
     await page.locator('[name="loginBean.pw"]').fill('fixture');
     await page.evaluate(() => { window.savedMailSave = window.mailSave; window.mailSave = undefined; });
     assert.equal(await page.evaluate(submitPostageLogin), null);
     await page.evaluate(() => { window.mailSave = window.savedMailSave; });
+    // A filled read-only input is included in the POST even though Chrome
+    // excludes it from constraint validation.
+    await page.locator('[name="loginBean.pw"]').evaluate(el => { el.readOnly = true; });
     await page.evaluate(() => document.body.insertAdjacentHTML('beforeend',
       '<div id="overlay" style="position:fixed;inset:0"></div>'));
     assert.equal(await page.evaluate(submitPostageLogin), 'ok');
-    assert.deepEqual(await page.evaluate(() => window.commands), [['mailS', 'loginBean.id'], 'login']);
+    await page.waitForFunction(() => window.commands.includes('login'), null, { timeout: 3000 });
+    assert.deepEqual(await page.evaluate(() => window.commands), ['ログイン', ['mailS', 'loginBean.id'], 'login']);
     assert.equal(await action('menu', 'login'), 'login');
     assert.match((await page.evaluate(submitPostageLogin)).error, /停止重复提交/);
-    assert.deepEqual(await page.evaluate(() => window.commands), [['mailS', 'loginBean.id'], 'login']);
+    assert.deepEqual(await page.evaluate(() => window.commands), ['ログイン', ['mailS', 'loginBean.id'], 'login']);
     await page.setContent(loginForm('ja'));
     assert.match((await action('menu', 'login')).error, /返回了登录页/);
     await page.locator('[name="loginBean.id"]').fill('test@example.invalid');
     await page.locator('[name="loginBean.pw"]').fill('fixture');
     await page.evaluate(() => {
-      window.submitCommand = cmd => { window.commands.push(cmd); throw Error('simulated exception'); };
+      document.querySelector('a:last-of-type').click = () => { throw Error('simulated exception'); };
     });
-    assert.match((await page.evaluate(submitPostageLogin)).error, /登录指令失败/);
+    assert.match((await page.evaluate(submitPostageLogin)).error, /点击邮政登录链接失败/);
     assert.match((await page.evaluate(submitPostageLogin)).error, /停止重复提交/);
-    assert.deepEqual(await page.evaluate(() => window.commands), [['mailS', 'loginBean.id'], 'login']);
+    assert.deepEqual(await page.evaluate(() => window.commands), []);
     await page.setContent(loginForm('ja'));
     await page.locator('a').last().evaluate(el => el.after(el.cloneNode(true)));
     assert.match((await page.evaluate(submitPostageLogin)).error, /多个邮政登录按钮/);
     await page.locator('a').evaluateAll(links => links.slice(1).forEach(el => el.remove()));
     assert.equal(await page.evaluate(submitPostageLogin), null);
     assert.deepEqual(await page.evaluate(() => window.commands), []);
+    // Exercise the original javascript: link and native form navigation. All
+    // requests are served by the local route handler above.
+    await page.setContent(loginForm('ja'));
+    await page.evaluate(() => {
+      const form = document.forms[0];
+      form.action = '/mypage/M010000.do';
+      form.elements['loginBean.id'].value = 'sample@example.invalid';
+      form.elements['loginBean.pw'].value = 'fixture';
+      window.submitCommand = cmd => { if (cmd === 'login') form.submit(); };
+    });
+    const [response] = await Promise.all([
+      page.waitForNavigation({ url, timeout: 3000 }),
+      page.evaluate(submitPostageLogin)
+    ]);
+    const post = response.request();
+    assert.equal(post.method(), 'POST');
+    const fields = new URLSearchParams(post.postData());
+    assert.equal(fields.get('loginBean.id'), 'sample@example.invalid');
+    assert.equal(fields.get('loginBean.pw'), 'fixture');
     const menu = `<table class="servicetable_spc"><tr>
       <td><a href="javaScript:submitCommand('onlineS');"><img alt="送り状作成"></a></td>
       <td><a href="javaScript:submitCommand('onlineSList');"><img alt="発送予定データ"></a></td>
@@ -732,7 +758,7 @@ async function run() {
       assert.equal(await page.evaluate(() => window.pdfCache), 'no-store');
     }
     console.log(
-      'Japan Post offline DOM scenarios passed: Chinese to Japanese switch, native login command without debugger, slow menu, onlineS, sender, selAddr, EMS coverage notice, delayed logistics page, EMS, air, sea, empty searches, successive address deletions, checkbox before submission, item errors, popup and invalid price.'
+      'Japan Post offline DOM scenarios passed: Chinese to Japanese switch, login link click and form POST without debugger, slow menu, onlineS, sender, selAddr, EMS coverage notice, delayed logistics page, EMS, air, sea, empty searches, successive address deletions, checkbox before submission, item errors, popup and invalid price.'
     );
   } finally {
     await browser.close();
