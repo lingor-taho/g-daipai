@@ -1,3 +1,47 @@
+// Run the site's login commands in MAIN without sending credentials or job data
+// across the extension boundary. Only the original login form may submit once.
+function submitPostageLogin() {
+  if (!/^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//.test(location.href))
+    return { error: '邮政页面地址异常' };
+  const form = document.querySelector('form#M010000');
+  if (document.readyState !== 'complete' || !form || form.dataset.postageSwitching) return null;
+  if (form.dataset.postageLogin) return { error: '邮政登录已提交，已停止重复提交' };
+  const locale = form.elements.namedItem('localeSel');
+  if (form !== document.forms[0] || locale?.value !== 'ja') return null;
+  const links = Array.from(form.querySelectorAll('a[href]')).filter(link => {
+    const href = link.getAttribute('href');
+    return /^\s*javascript:/i.test(href) && /\bsubmitCommand\(\s*['"]login['"]\s*\)\s*;?\s*$/.test(href);
+  });
+  if (!links.length) return null;
+  if (links.length !== 1) return { error: '检测到多个邮政登录按钮，已停止提交，请核对登录页面' };
+  if (typeof window.setValue !== 'function' || typeof window.mailSave !== 'function' ||
+      typeof window.submitCommand !== 'function') return null;
+
+  // Check native field state only. Never read or return the saved credentials.
+  const filled = el => {
+    if (!(el instanceof HTMLInputElement) || el.disabled) return false;
+    if (el.matches(':autofill')) return true;
+    const required = el.required;
+    try {
+      el.required = true;
+      return !el.validity.valueMissing;
+    } finally {
+      el.required = required;
+    }
+  };
+  if (!filled(form.elements.namedItem('loginBean.id')) || !filled(form.elements.namedItem('loginBean.pw')))
+    return 'waitingForAutofill';
+  form.dataset.postageLogin = 'submitted';
+  try {
+    window.setValue('request_locale', locale.value);
+    window.mailSave('mailS', 'loginBean.id');
+    window.submitCommand('login');
+    return 'ok';
+  } catch {
+    return { error: '邮政网页执行登录指令失败，请检查页面提示' };
+  }
+}
+
 // Run only known site commands in MAIN, without the shipment or claim token.
 function openPostageSender() {
   if (!/^https:\/\/(www\.)?int-mypage\.post\.japanpost\.jp\/mypage\//.test(location.href))
@@ -142,17 +186,14 @@ async function postagePage(action, job, param) {
     if (redir) return 'busy';
     if (button('新しく作成する')) return 'fresh';
     if (nodes('form#M010000 input[type=password][name="loginBean.pw"]').length) {
-      if (param === 'login') {
-        const receipt = document.querySelector('form#M010000 a[data-postage-login]')?.dataset.postageLogin;
-        if (receipt === 'armed') return 'missed';
-        if (!receipt) return fail('邮政登录后返回了登录页，请检查页面上的登录提示');
-      }
+      if (param === 'login' && !document.querySelector('form#M010000[data-postage-login="submitted"]'))
+        return fail('邮政登录后返回了登录页，请检查页面上的登录提示');
       return 'login';
     }
     if (button('送り状作成')) return 'ready';
     return null;
   }
-  if (action === 'loginLanguage' || action === 'loginJapanese' || action === 'loginTarget') {
+  if (action === 'loginLanguage' || action === 'loginJapanese') {
     const form = document.querySelector('form#M010000');
     if (!form || !nodes('input[type=password][name="loginBean.pw"]', form).length) return null;
     // onchange sets request_locale immediately. Wait for the replacement form
@@ -169,45 +210,7 @@ async function postagePage(action, job, param) {
       return 'switching';
     }
     if (action === 'loginJapanese') return locale?.value === 'ja' ? 'ja' : null;
-    if (action === 'loginLanguage') return 'ja';
-    // The image label varies by locale. Registration links use different commands.
-    const links = nodes('a[href]', form).filter((link) => {
-      const href = link.getAttribute('href');
-      return /^\s*javascript:/i.test(href) && /\bsubmitCommand\(\s*['"]login['"]\s*\)\s*;?\s*$/.test(href);
-    });
-    if (!links.length) return null;
-    if (links.length > 1) return fail('检测到多个邮政登录按钮，已停止点击，请核对登录页面');
-    const link = links[0];
-    if (param === 'missed' && link.dataset.postageLogin !== 'armed')
-      return fail('邮政登录页面已变化，已停止重复点击');
-    // Chrome may paint autofilled fields before exposing text to the document.
-    // Check readiness locally; never return field contents or lengths.
-    const filled = el => {
-      if (!(el instanceof HTMLInputElement) || el.disabled) return false;
-      if (el.matches(':autofill')) return true;
-      // Use native presence validation without reading either credential.
-      const required = el.required;
-      try {
-        el.required = true;
-        return !el.validity.valueMissing;
-      } finally {
-        el.required = required;
-      }
-    };
-    if (!filled(form.elements.namedItem('loginBean.id')) || !filled(form.elements.namedItem('loginBean.pw')))
-      return 'waitingForAutofill';
-    const image = nodes('img', link)[0];
-    if (!image) return null;
-    image.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-    const rect = image.getBoundingClientRect();
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
-    if (!link.contains(document.elementFromPoint(x, y))) return null;
-    if (!link.dataset.postageLogin) {
-      link.dataset.postageLogin = 'armed';
-      link.addEventListener('click', () => { link.dataset.postageLogin = 'clicked'; }, { capture: true, once: true });
-    }
-    return { x, y };
+    return 'ja';
   }
   if (action === 'click') return click(button(param));
   if (action === 'senderReady' || action === 'sender') {
@@ -580,14 +583,6 @@ async function watchPostageTab(tabId) {
     };
     chrome.debugger.onEvent.addListener(listener);
     await send('Page.enable');
-    // Use the existing task tab session. A DOM click does not supply a browser
-    // gesture for Chrome's saved credentials. Never read or copy form values.
-    state.clickLogin = async ({ x, y }) => {
-      const point = { x, y, button: 'left', clickCount: 1 };
-      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
-      await send('Input.dispatchMouseEvent', { ...point, type: 'mousePressed', buttons: 1 });
-      await send('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', buttons: 0 });
-    };
   } catch {
     await state.close();
     state.close = async () => {};
@@ -597,7 +592,7 @@ async function watchPostageTab(tabId) {
     await send('Network.enable', { maxResourceBufferSize: 22000000, maxTotalBufferSize: 30000000 });
     await send('Network.setCacheDisabled', { cacheDisabled: true });
   } catch {
-    // PDF capture is optional. Keep the session for login and delete dialogs.
+    // PDF capture is optional. Keep the session for postal dialogs.
   }
   return state;
 }
@@ -659,6 +654,7 @@ async function executePostage(job, api, serviceYahooQueue) {
         throw Error('邮政页面已离开');
       if (['results', 'address', 'register'].includes(action)) await status('heartbeat');
       let script = { func: postagePage, args: [action, form, param] };
+      if (action === 'submitLogin') script = { world: 'MAIN', func: submitPostageLogin, args: [] };
       if (action === 'openSender') script = { world: 'MAIN', func: openPostageSender, args: [] };
       if (action === 'advanceRecipient')
         script = { world: 'MAIN', func: advancePostageRecipient, args: [param] };
@@ -675,46 +671,40 @@ async function executePostage(job, api, serviceYahooQueue) {
       if (result[0]?.result === undefined) throw Error('页面执行中断，请核对 ' + step);
       const value = result[0]?.result;
       if (value?.error) throw Error(value.error);
-      if (watch.itemInputError && (action === 'itemSaved' || action === 'date'))
+      if (watch?.itemInputError && (action === 'itemSaved' || action === 'date'))
         throw Error('邮政提示申报内容有误，请检查物品页面的红字提示');
-      waitingForAutofill = action === 'loginTarget' && value === 'waitingForAutofill';
+      waitingForAutofill = action === 'submitLogin' && value === 'waitingForAutofill';
       if (value && !waitingForAutofill && !(action === 'menu' && value === param)) {
-        if (action !== 'pdf' && action !== 'loginTarget') await wait(360);
+        if (action !== 'pdf' && action !== 'submitLogin') await wait(360);
         return value;
       }
       await wait(450);
     }
     if (action === 'loginJapanese') throw Error('切换日语后未等到日文登录页，请检查邮政页面');
     if (waitingForAutofill) throw Error('未检测到邮政邮箱和密码都已填好，请检查 Chrome 自动填充');
-    if (action === 'loginTarget') throw Error('未找到可点击的邮政登录按钮，请检查页面加载和遮挡情况');
+    if (action === 'submitLogin') throw Error('邮政日文登录表单或登录脚本未就绪，请核对页面');
     if (action === 'senderReady') throw Error('执行「送り状作成」后未检测到寄件人选择页，请检查邮政页面提示');
     if (action === 'typeReady') throw Error('执行收件地址「次へ」后未进入物流方式页，请检查邮政页面提示');
     if (action === 'menu' && param === 'login')
-      throw Error('点击登录后未进入邮政菜单，请检查网络、登录提示及浏览器弹窗');
+      throw Error('提交登录后未进入邮政菜单，请检查网络、登录提示及浏览器弹窗');
     throw Error('页面等待超时，请核对 ' + step + ' (' + action + ')');
   }
   async function menu() {
     let previous = null;
-    let loginClicks = 0;
+    let loginSubmitted = false;
     for (let i = 0; i < 6; i++) {
       const state = await page('menu', previous, previous === 'login' ? 75000 : 45000);
       if (state === 'ready') return;
-      if (state === 'login' || state === 'missed') {
-        if (state === 'login' && loginClicks) throw Error('邮政再次要求登录，请核对账号及页面提示');
-        if (loginClicks >= 2) throw Error('邮政登录按钮未收到点击，请检查页面是否被遮挡');
-        if (!watch.clickLogin) throw Error('无法控制邮政标签页，请检查插件调试权限或关闭该页开发者工具');
-        if (state === 'login' && await page('loginLanguage') === 'switching') await page('loginJapanese', null, 60000);
-        const point = await page('loginTarget', state, 30000);
-        if (invalid) throw Error('任务已撤销或连接中断');
-        loginClicks++;
-        await watch.clickLogin(point).catch(() => {
-          throw Error('邮政登录点击中断，请检查浏览器及邮政标签页');
-        });
+      if (state === 'login') {
+        if (loginSubmitted) throw Error('邮政再次要求登录，请核对账号及页面提示');
+        if (await page('loginLanguage') === 'switching') await page('loginJapanese', null, 60000);
+        await page('submitLogin', null, 30000);
+        loginSubmitted = true;
       } else {
         if (state === 'busy') await wait(10000);
         await page('click', state === 'busy' ? 'ログインページへ戻る' : '新しく作成する');
       }
-      previous = state === 'missed' ? 'login' : state;
+      previous = state;
       await wait(800);
     }
     throw Error('邮政网站繁忙，请稍后重试');
@@ -742,8 +732,9 @@ async function executePostage(job, api, serviceYahooQueue) {
         active: false
       });
     }
-    watch = await watchPostageTab(tab.id);
     await menu();
+    // Only the shipping workflow needs the dialog and PDF listeners.
+    watch = await watchPostageTab(tab.id);
     await progress('打开送り状作成');
     await page('openSender');
     await page('senderReady');
@@ -835,6 +826,8 @@ async function executePostage(job, api, serviceYahooQueue) {
     }
     complete = true;
     clearInterval(heartbeat);
+    await watch.close();
+    watch = null;
     await page('click', '印刷終了');
     await menu();
   } catch (e) {
@@ -851,4 +844,4 @@ async function executePostage(job, api, serviceYahooQueue) {
 globalThis.executePostage = executePostage;
 globalThis.closeIdlePostageTab = closeIdlePostageTab;
 if (typeof module !== 'undefined')
-  module.exports = { openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate, executePostage };
+  module.exports = { submitPostageLogin, openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate, executePostage };

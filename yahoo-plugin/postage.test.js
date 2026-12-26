@@ -1,7 +1,7 @@
 // Local fixtures only. All browser requests, including Japan Post URLs, are intercepted.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate } = require('./postage');
+const { submitPostageLogin, openPostageSender, advancePostageRecipient, postagePage, postageTomorrow, postageDispatchDate } = require('./postage');
 const url = 'https://www.int-mypage.post.japanpost.jp/mypage/M010000.do';
 const emsNotice = {
   type: 'alert',
@@ -134,7 +134,7 @@ function summary(method) {
 // Simulate the extension boundary, including a lost PDF response and revocation at the submit fence.
 async function workerScenario(revoke, dispatchDate = null, login = {}) {
   const calls = [];
-  const events = [];
+  let attached = false;
   const session = login.reuseTab ? { shippingTab: 1 } : {};
   const removed = [];
   const menuUrl = url.replace('M010000.do', 'M010100.do?request_locale=ja');
@@ -162,15 +162,17 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
     clearTimeout: clearImmediate,
     chrome: {
       debugger: {
-        attach: async () => { if (login.detached) throw Error('unavailable'); },
-        detach: async () => {},
+        attach: async () => {
+          calls.push('attach');
+          if (login.detached) throw Error('unavailable');
+          attached = true;
+        },
+        detach: async () => { attached = false; calls.push('detach'); },
         onEvent: { addListener(fn) { onEvent = fn; }, removeListener() {} },
         sendCommand: async (target, command, args) => {
           assert.equal(target.tabId, 1);
           if (command === 'Page.handleJavaScriptDialog') calls.push('alert:' + args.accept);
-          if (command !== 'Input.dispatchMouseEvent') return;
-          events.push(args.type);
-          if (login.cdp && menus === 1) await login.cdp.send(command, args);
+          assert(!command.startsWith('Input.'), 'Postal workflow must not send debugger input');
         }
       },
       storage: { session: {
@@ -191,6 +193,15 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
         executeScript: async ({ world, func, args, target }) => {
           if (world === 'MAIN') {
             assert.equal(target.tabId, 1);
+            if (func.name === 'submitPostageLogin') {
+              assert.equal(args.length, 0);
+              assert(!attached);
+              calls.push('submitLogin');
+              if (login.noFill || (login.slow && calls.filter(c => c === 'submitLogin').length < 10))
+                return [{ result: 'waitingForAutofill' }];
+              calls.push('loginSubmitted');
+              return [{ result: 'ok' }];
+            }
             if (func.name === 'advancePostageRecipient') {
               assert.deepEqual([...args], ['2']);
               calls.push('advanceRecipient');
@@ -210,6 +221,8 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
             return [{ result: 'ok' }];
           }
           const [action, data, param] = args;
+          if (['menu', 'loginLanguage', 'loginJapanese'].includes(action) || param === '印刷終了')
+            assert.equal(attached, false, action + ' must run without debugger');
           assert(!data.claimToken);
           calls.push(action);
           if (login.emsNotice && action === 'type')
@@ -228,20 +241,12 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
             if (login.stuck) return [{ result: 'login' }];
             if (login.slow && menus === 1 && calls.filter(c => c === 'menu').length < 85)
               return [{ result: 'login' }];
-            if (menus === 1 && (login.missTwice || (login.missed && events.length === 3)))
-              return [{ result: 'missed' }];
             const states = ['login', 'login', 'login', 'login', 'fresh', 'fresh', 'ready', 'busy', 'login', 'ready'];
             return [{ result: states[menus++] }];
           }
           if (action === 'loginLanguage') return [{ result: login.chinese && menus === 1 ? 'switching' : 'ja' }];
           if (action === 'loginJapanese')
             return [{ result: login.localeStuck || calls.filter(c => c === action).length < 3 ? null : 'ja' }];
-          if (action === 'loginTarget') {
-            if (login.noFill || (login.slow && calls.filter(c => c === action).length < 10))
-              return [{ result: 'waitingForAutofill' }];
-            if (login.missed && menus === 1 && events.length) assert.equal(param, 'missed');
-            return [{ result: login.point ?? { x: 20, y: 20 } }];
-          }
           if (action === 'click') assert.notEqual(param, 'ログイン');
           if (action === 'results') {
             if (param === 'choose') return [{ result: { selectedId: '2' } }];
@@ -290,35 +295,31 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
     assert(calls.includes('server:tracking') && !calls.includes('saved'));
     return;
   }
-  const click = ['mouseMoved', 'mousePressed', 'mouseReleased'];
-  if (login.missTwice) {
-    assert.match(failure, /未收到点击/);
-    assert.deepEqual(events, [...click, ...click]);
-    assert(!calls.includes('server:submit'));
-    return;
-  }
+  assert(!attached);
   if (login.noFill) {
     assert.match(failure, /自动填充/);
-    assert.deepEqual(events, []);
+    assert(!calls.includes('attach') && !calls.includes('loginSubmitted'));
     assert(!calls.includes('server:submit'));
     return;
   }
   if (login.localeStuck) {
     assert.match(failure, /切换日语/);
-    assert(!calls.includes('loginTarget') && !calls.includes('server:submit'));
-    assert.deepEqual(events, []);
+    assert(!calls.includes('submitLogin') && !calls.includes('server:submit'));
+    assert(!calls.includes('attach') && !calls.includes('loginSubmitted'));
     return;
   }
   if (login.chinese) {
     assert.equal(calls.filter(c => c === 'loginJapanese').length, 3);
-    assert(calls.indexOf('loginTarget') > calls.lastIndexOf('loginJapanese'));
+    assert(calls.indexOf('submitLogin') > calls.lastIndexOf('loginJapanese'));
   } else assert(!calls.includes('loginJapanese'));
-  if (login.stuck || login.detached) {
-    assert.match(failure, login.stuck ? /点击登录后未进入邮政菜单/ : /无法控制邮政标签页/);
-    assert.deepEqual(events, login.stuck ? click : []);
-    assert(!calls.includes('sender') && !calls.includes('server:submit'));
+  if (login.stuck) {
+    assert.match(failure, /提交登录后未进入邮政菜单/);
+    assert.equal(calls.filter(c => c === 'loginSubmitted').length, 1);
+    assert(!calls.includes('attach') && !calls.includes('server:submit'));
     return;
   }
+  assert(calls.indexOf('attach') > calls.indexOf('loginSubmitted'));
+  assert(calls.indexOf('attach') < calls.indexOf('openSender'));
   assert.equal(calls.filter(c => c === 'openSender').length, 1);
   assert(calls.indexOf('senderReady') > calls.indexOf('openSender'));
   if (login.menuStuck) {
@@ -350,7 +351,11 @@ async function workerScenario(revoke, dispatchDate = null, login = {}) {
     assert(!calls.includes('declaration') && !calls.includes('server:submit'));
     return;
   }
-  assert.deepEqual(events, revoke ? click : login.missed ? [...click, ...click, ...click] : [...click, ...click]);
+  assert.equal(calls.filter(c => c === 'loginSubmitted').length, revoke ? 1 : 2);
+  if (!login.detached && !revoke) {
+    assert(calls.indexOf('detach') > calls.indexOf('saved'));
+    assert(calls.indexOf('detach') < calls.lastIndexOf('loginSubmitted'));
+  }
   assert(calls.indexOf('yahoo') > 0 && calls.indexOf('yahoo') < calls.indexOf('server:submit'));
   assert.equal(calls.filter((c) => c === 'register').length, revoke ? 0 : 1);
   if (!revoke) {
@@ -373,8 +378,6 @@ async function run() {
   await workerScenario(false, null, { chinese: true });
   await workerScenario(false, null, { chinese: true, slow: true });
   await workerScenario(false, null, { noFill: true });
-  await workerScenario(false, null, { missed: true });
-  await workerScenario(false, null, { missTwice: true });
   await workerScenario(false, null, { chinese: true, localeStuck: true });
   await workerScenario(false, null, { stuck: true });
   await workerScenario(false, null, { detached: true });
@@ -421,49 +424,54 @@ async function run() {
       <script>
         window.commands = [];
         function setValue(name, value) { document.forms[0].elements[name].value = value; }
-        function mailSave() {}
+        function mailSave(key, field) { commands.push([key, field]); }
         function submitCommand(cmd) { commands.push(cmd); }
         document.addEventListener('click', e => commands.push(e.isTrusted));
       </script>`;
     await page.setContent(loginForm('zh'));
     assert.equal(await action('menu'), 'login');
-    assert.equal(await action('loginTarget'), null);
+    assert.equal(await page.evaluate(submitPostageLogin), null);
     assert.equal(await action('loginLanguage'), 'switching');
     assert.equal(await page.locator('input[name=request_locale]').inputValue(), 'ja');
     assert.equal(await action('loginJapanese'), null);
-    assert.equal(await action('loginTarget'), null);
+    assert.equal(await page.evaluate(submitPostageLogin), null);
     assert.deepEqual(await page.evaluate(() => window.commands), ['execute']);
     await page.setContent(loginForm('ja'));
     assert.equal(await action('loginJapanese'), 'ja');
     assert.equal(await action('loginLanguage'), 'ja');
     assert.deepEqual(await page.evaluate(() => window.commands), []);
     assert.equal(await action('menu'), 'login');
-    assert.equal(await action('loginTarget'), 'waitingForAutofill');
+    assert.equal(await page.evaluate(submitPostageLogin), 'waitingForAutofill');
     await page.locator('[name="loginBean.id"]').fill('test@example.invalid');
-    assert.equal(await action('loginTarget'), 'waitingForAutofill');
+    assert.equal(await page.evaluate(submitPostageLogin), 'waitingForAutofill');
     assert.equal(await page.locator('form input[required]').count(), 0);
     await page.locator('[name="loginBean.pw"]').fill('fixture');
+    await page.evaluate(() => { window.savedMailSave = window.mailSave; window.mailSave = undefined; });
+    assert.equal(await page.evaluate(submitPostageLogin), null);
+    await page.evaluate(() => { window.mailSave = window.savedMailSave; });
     await page.evaluate(() => document.body.insertAdjacentHTML('beforeend',
       '<div id="overlay" style="position:fixed;inset:0"></div>'));
-    assert.equal(await action('loginTarget'), null);
-    await page.locator('#overlay').evaluate(el => el.remove());
-    const point = await action('loginTarget');
-    assert.deepEqual(Object.keys(point).sort(), ['x', 'y']);
-    assert.equal(await action('menu', 'login'), 'missed');
-    assert.deepEqual(await action('loginTarget', 'missed'), point);
-    const cdp = await page.context().newCDPSession(page);
-    await workerScenario(false, null, { point, cdp });
-    await page.waitForFunction(() => window.commands.length >= 2, null, { timeout: 2000 });
-    assert.deepEqual(await page.evaluate(() => window.commands), [true, 'login']);
+    assert.equal(await page.evaluate(submitPostageLogin), 'ok');
+    assert.deepEqual(await page.evaluate(() => window.commands), [['mailS', 'loginBean.id'], 'login']);
     assert.equal(await action('menu', 'login'), 'login');
-    assert.match((await action('loginTarget', 'missed')).error, /停止重复点击/);
-    await cdp.detach();
+    assert.match((await page.evaluate(submitPostageLogin)).error, /停止重复提交/);
+    assert.deepEqual(await page.evaluate(() => window.commands), [['mailS', 'loginBean.id'], 'login']);
     await page.setContent(loginForm('ja'));
     assert.match((await action('menu', 'login')).error, /返回了登录页/);
+    await page.locator('[name="loginBean.id"]').fill('test@example.invalid');
+    await page.locator('[name="loginBean.pw"]').fill('fixture');
+    await page.evaluate(() => {
+      window.submitCommand = cmd => { window.commands.push(cmd); throw Error('simulated exception'); };
+    });
+    assert.match((await page.evaluate(submitPostageLogin)).error, /登录指令失败/);
+    assert.match((await page.evaluate(submitPostageLogin)).error, /停止重复提交/);
+    assert.deepEqual(await page.evaluate(() => window.commands), [['mailS', 'loginBean.id'], 'login']);
+    await page.setContent(loginForm('ja'));
     await page.locator('a').last().evaluate(el => el.after(el.cloneNode(true)));
-    assert.match((await action('loginTarget')).error, /多个邮政登录按钮/);
-    await page.locator('a[href*="submitCommand(\'login\')"]').evaluateAll(links => links.forEach(el => el.remove()));
-    assert.equal(await action('loginTarget'), null);
+    assert.match((await page.evaluate(submitPostageLogin)).error, /多个邮政登录按钮/);
+    await page.locator('a').evaluateAll(links => links.slice(1).forEach(el => el.remove()));
+    assert.equal(await page.evaluate(submitPostageLogin), null);
+    assert.deepEqual(await page.evaluate(() => window.commands), []);
     const menu = `<table class="servicetable_spc"><tr>
       <td><a href="javaScript:submitCommand('onlineS');"><img alt="送り状作成"></a></td>
       <td><a href="javaScript:submitCommand('onlineSList');"><img alt="発送予定データ"></a></td>
@@ -684,7 +692,7 @@ async function run() {
       assert.equal(await page.evaluate(() => window.pdfCache), 'no-store');
     }
     console.log(
-      'Japan Post offline DOM scenarios passed: Chinese to Japanese switch, trusted login, slow menu, onlineS, sender, selAddr, EMS coverage notice, delayed logistics page, EMS, air, sea, empty searches, successive address deletions, checkbox before submission, item errors, popup and invalid price.'
+      'Japan Post offline DOM scenarios passed: Chinese to Japanese switch, native login command without debugger, slow menu, onlineS, sender, selAddr, EMS coverage notice, delayed logistics page, EMS, air, sea, empty searches, successive address deletions, checkbox before submission, item errors, popup and invalid price.'
     );
   } finally {
     await browser.close();
