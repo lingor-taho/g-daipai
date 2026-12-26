@@ -8555,8 +8555,8 @@ async function executeWaitingShippingScanJob(job) {
   }
 }
 
-async function extractBundleScanResult(tab) {
-  const response = await chrome.tabs.sendMessage(tab.id, { type: 'EXTRACT_BUNDLE_SCAN' }).catch(error => {
+async function extractBundleScanResult(tab, requireConfirmedFee = false) {
+  const response = await chrome.tabs.sendMessage(tab.id, { type: 'EXTRACT_BUNDLE_SCAN', requireConfirmedFee }).catch(error => {
     console.error('[Yahoo Bid] Failed to extract bundle scan:', error);
     return null;
   });
@@ -8584,14 +8584,16 @@ async function executePendingBundleScanJob(job) {
     let extracted = await extractBundleScanResult(tab);
     if (extracted.stop) return { stop: true };
     let result = extracted.result;
+    let requireConfirmedFee = result?.multipleShippingMethods === true;
 
     if (result?.type === 'main_agreed') {
       const closeResult = await clickBundleActionAndFollowTab(tab, 'close');
       if (!closeResult?.success) return { stop: false };
       tab = closeResult.tab;
-      extracted = await extractBundleScanResult(tab);
+      extracted = await extractBundleScanResult(tab, requireConfirmedFee);
       if (extracted.stop) return { stop: true };
       result = extracted.result;
+      requireConfirmedFee ||= result?.multipleShippingMethods === true;
     }
 
     if (result?.type === 'shipping_ready' || result?.type === 'bundle_rejected') {
@@ -8623,12 +8625,13 @@ async function executePendingBundleScanJob(job) {
           state = await getBundleActionState(tab.id);
         }
         if (!state?.waitingShipping && state?.canConfirm) {
-          clickResult = await clickBundleActionAndFollowTab(tab, 'confirm', state => state.waitingShipping);
+          clickResult = await clickBundleActionAndFollowTab(tab, 'confirm', state =>
+            state.waitingShipping || (requireConfirmedFee && state.paymentReady));
           if (!clickResult?.success) return { stop: false };
           tab = clickResult.tab;
         }
 
-        extracted = await extractBundleScanResult(tab);
+        extracted = await extractBundleScanResult(tab, requireConfirmedFee);
         if (extracted.stop) return { stop: true };
         result = extracted.result;
         const payload = buildScanStatusPayload({ ...job, result });

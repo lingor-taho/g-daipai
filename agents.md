@@ -1,6 +1,6 @@
 # g-daipai 项目说明与当前计划
 
-**最后更新**: 2026-12-25
+**最后更新**: 2026-12-26
 
 本文件是后续接手本项目的主说明和计划记录。只保留当前仍有用的架构、业务规则、生产注意事项、验证命令和下一步计划；已解决且无后续价值的流水记录不要继续堆在这里。
 
@@ -18,6 +18,8 @@
 ---
 
 ## 项目概述
+
+2026-12-26 普通同捆有多种配送方式时，扫描复用原交易信息确认流程，等支付明细出现最终送料再写入。插件需更新并重载。历史主单 j1257137496 的一次性修正由管理员在服务器单独执行，见 0bk。
 
 2026-12-25 用户装箱已本地接入。确认收货完了后按 Google 表格 K 列补箱号，后台可手工分箱、取消和补录历史，成交商品和查询订单支持箱号筛选。发布与验收见 0bj。
 
@@ -324,6 +326,11 @@ orders.task_id      N --- 0/1 tasks.id
 ---
 
 ## 当前主计划
+
+### 0bk. 多配送方式同捆运费
+
+- 更新各账号插件 `yahoo-plugin/content.js` 和 `background.js` 后 reload，无需为本项重启 API 或发布两端 dist。下次多配送同捆验收信息确认后主单运费与 Yahoo 支払い金額中的送料一致，子单 0 円，未确认时继续等待。
+- 生产 j1257137496 主单 3666 误记候选 440 円，Yahoo 确认 180 円，两件合计 4,196 円。服务器项目根目录执行 `node repair-j1257137496.cjs` 只读预览，`node repair-j1257137496.cjs --apply` 在线备份校验后单事务修正。仅匹配原组、订单、任务、账号、状态和原结算，如正在付款则不修改。按已存费率和费用重算主单人民币应付款，子单、状态、结算时间和付款开关不变。不自动运行，未执行生产修正或支付。
 
 ### 0bj. 用户装箱和历史补录
 
@@ -1485,6 +1492,10 @@ GET /api/plugin/diagnostics?type=trusted_input
 ---
 
 ## 最近重要变更摘要
+
+### 2026-12-26 同捆多配送方式
+
+旧扫描可能取到候选列表末项。多选时保留拒绝和子单优先级，沿原信息录入及确认流程，跳转后也只读支付明细的明确送料。候选价格不能推进付款，单种配送与原付款校验不变。见 0bk。
 
 ### 2026-12-25 用户装箱
 
@@ -3109,6 +3120,21 @@ npm run regression
 ---
 
 ## 常用验证命令
+
+同捆扫描与单笔修正（0bk，隔离数据库）
+
+```powershell
+node yahoo-plugin/content.test.js
+node yahoo-plugin/background.test.js
+node yahoo-plugin/multiAccount.test.js
+node scripts/run-isolated-regression.cjs src/server/routes/plugin.test.js
+node scripts/repair-j1257137496.test.js
+node src/shared/shippingRules.test.cjs
+node src/shared/payableRules.test.cjs
+node yahoo-plugin/encoding.test.js
+node scripts/encoding-guard.js
+git diff --check
+```
 
 用户装箱（0bj，PowerShell，隔离 SQLite 和模拟表格）
 

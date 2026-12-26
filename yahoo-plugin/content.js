@@ -2247,7 +2247,37 @@ function getBundleNoticeText(fallbackText = '') {
   return String(visibleText || '').split(/取引メッセージ|メッセージ|お届け情報|お支払い情報/)[0];
 }
 
-function extractBundleScanResult(text = getBodyText()) {
+function hasMultipleBundleShippingMethods(source) {
+  const json = document.querySelector('script#__NEXT_DATA__')?.textContent;
+  if (json) {
+    try {
+      const { props } = JSON.parse(json);
+      const top = props?.pageProps?.initialState?.top || props?.initialState?.top;
+      const methods = top?.tradeInfo?.bundleInfo?.shipMethods;
+      if (Array.isArray(methods) && methods.length > 1) return true;
+    } catch { /* Older trade pages only expose the delivery list. */ }
+  }
+  const delivery = source.split(/取引メッセージ|メッセージ履歴/)[0].split('配送方法').slice(1).join(' ');
+  const list = delivery.split(/お支払い情報|支払い金額|商品情報|お届け情報/)[0];
+  return (list.match(/[（(]\s*[\d,]+\s*円\s*[）)]/g) || []).length > 1;
+}
+
+function getConfirmedBundleShippingFee(source) {
+  // A list of candidate prices can remain in the DOM even after confirmation.
+  const rows = [...document.querySelectorAll('tr')].filter(row =>
+    row.querySelector?.('th')?.textContent?.trim() === '支払い金額' && row.getClientRects()?.length &&
+    !row.closest('#messagelist, .acMdMessage, [data-gdaipai-message-v2]')
+  );
+  const payment = rows.length
+    ? rows.map(row => row.innerText).join('\n')
+    : source.split(/取引メッセージ|メッセージ履歴|商品情報/)[0]
+      .split('支払い金額')[1]?.split(/配送方法|お届け情報|支払い方法/)[0] || '';
+  const matches = [...payment.matchAll(/送料\s*[:：]\s*([\d,]+\s*円|出品者負担|無料|着払い)/g)];
+  if (matches.length !== 1) return '';
+  return normalizeYenText(matches[0][1]) || matches[0][1];
+}
+
+function extractBundleScanResult(text = getBodyText(), requireConfirmedFee = false) {
   const source = String(text || '');
   const noticeText = getBundleNoticeText(source);
   if (detectBundleRejected(noticeText)) {
@@ -2255,6 +2285,18 @@ function extractBundleScanResult(text = getBodyText()) {
   }
   if (/\u3053\u306e\u5546\u54c1\u3092\u542b\u3081\u305f\u307e\u3068\u3081\u3066\u53d6\u5f15\u306b\u540c\u610f\u3057\u307e\u3057\u305f/.test(noticeText)) {
     return { type: 'child_agreed' };
+  }
+  if (requireConfirmedFee || hasMultipleBundleShippingMethods(source)) {
+    const state = getBundleTransactionActionState();
+    const needsInput = state.canInputTransaction || state.canPlacementOk || state.canDecide || state.canConfirm;
+    if (!needsInput && !state.waitingShipping) {
+      const fee = getConfirmedBundleShippingFee(document.body?.innerText || source);
+      if (fee) return { type: 'shipping_ready', bundleShippingFeeText: fee };
+    }
+    if (!needsInput && state.canCloseBundleNotice && /出品者がまとめて取引に同意しました/.test(source)) {
+      return { type: 'main_agreed', multipleShippingMethods: true };
+    }
+    return { type: needsInput ? 'input_required' : 'shipping_pending', multipleShippingMethods: true };
   }
   const bundleShippingFeeText = extractBundleShippingFeeText(source);
   if (bundleShippingFeeText) {
@@ -3002,7 +3044,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const loginStatus = detectYahooLoginStatus();
     sendResponse({
       success: loginStatus.status === 'ok',
-      result: loginStatus.status === 'ok' ? extractBundleScanResult() : null,
+      result: loginStatus.status === 'ok' ? extractBundleScanResult(undefined, msg.requireConfirmedFee === true) : null,
       loginStatus
     });
     return true;

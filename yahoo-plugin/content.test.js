@@ -3964,6 +3964,33 @@ function testExtractBundleScanResultDetectsInputRequiredPage() {
   assert.equal(result.type, 'input_required');
 }
 
+function testMultipleBundleMethodsWaitForFinalShipping() {
+  const list = '配送方法：クリックポスト（240円） おてがる配送 ゆうパケットポストmini（180円） ゆうパケット（230円） ゆうパケットプラス（440円）';
+  const payment = 'お支払い情報 支払い金額 4,196円（落札合計金額：4,016円 送料：180円）';
+  const input = Object.assign(createTestElement('取引情報を入力する'), {tagName:'A'});
+  const withInput = { querySelectorAll: selector => selector.startsWith('button, a,') ? [input] : [] };
+  for (const text of [list, '配送方法：A（440円） B（180円）', list + payment]) {
+    const result = loadContentForTest(text, '/trade/top', withInput).extractBundleScanResult();
+    assert.equal(result.type, 'input_required');
+    assert.equal(result.multipleShippingMethods, true);
+    assert.equal(result.bundleShippingFeeText, undefined);
+  }
+  const top = { tradeInfo: { bundleInfo: { shipMethods: [240,180,230,440].map(price => ({ price })) } } };
+  const data = { querySelector: selector => selector === 'script#__NEXT_DATA__'
+    ? { textContent: JSON.stringify({props:{pageProps:{initialState:{top}}}}) } : null };
+  const scan = (text, options = {}, requireConfirmedFee = false) =>
+    loadContentForTest(text, '/trade/top', options).extractBundleScanResult(undefined, requireConfirmedFee);
+  assert.equal(scan(list).type, 'shipping_pending');
+  assert.equal(scan('配送方法：A（240円）', data).type, 'shipping_pending');
+  assert.equal(scan('配送方法：A（240円）', {}, true).type, 'shipping_pending');
+  assert.equal(scan(payment + ' 取引メッセージ 送料：440円', data).bundleShippingFeeText, '180円');
+  assert.equal(scan(list + ' 支払い金額：送料決定後に確定します').type, 'shipping_pending');
+  assert.equal(scan(payment + ' 送料：440円', data).type, 'shipping_pending');
+  assert.equal(scan('出品者が単品での取引を希望した ' + list, data).type, 'bundle_rejected');
+  assert.equal(scan('この商品を含めたまとめて取引に同意しました ' + list, data).type, 'child_agreed');
+  assert.equal(scan('配送方法：A（240円）').bundleShippingFeeText, '240円');
+}
+
 function testExtractBundleScanResultExtractsDeliveryMethodShippingFee() {
   const api = loadContentForTest('\u307e\u3068\u3081\u3066\u53d6\u5f15\u306e\u914d\u9001\u65b9\u6cd5 \u914d\u9001\u65b9\u6cd5 \uff1a \u5b9a\u5f62\u90f5\u4fbf \uff08110\u5186\uff09', '/seller/top');
   const result = api.extractBundleScanResult();
@@ -5441,6 +5468,7 @@ async function run() {
   testExtractBundleScanResultDetectsMainAgreementPopup();
   testExtractBundleScanResultPrefersInputRequiredWhenInputLinkExists();
   testExtractBundleScanResultExtractsDeliveryMethodShippingFee();
+  testMultipleBundleMethodsWaitForFinalShipping();
   testExtractBundleScanResultExtractsPaymentShippingFee();
   testExtractBundleScanResultKeepsSellerPaidPaymentShippingText();
   testExtractBundleScanResultKeepsFreePaymentShippingText();

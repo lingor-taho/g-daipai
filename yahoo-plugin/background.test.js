@@ -2798,6 +2798,40 @@ function testBuildScanStatusPayloadReportsBundleNoProgress() {
   assert.equal(payload.resultType, 'child_agreed');
 }
 
+async function testMultiMethodBundleUsesOriginalInputBeforeReadingFee() {
+  const source = fs.readFileSync(path.join(__dirname, 'background.js'), 'utf8');
+  const code = source.slice(source.indexOf('async function extractBundleScanResult(tab'),
+    source.indexOf('async function runScanJobs()'));
+  const actions = [], updates = [], flags = [];
+  const states = [{canInputTransaction:true}, {canPlacementOk:true}, {canDecide:true},
+    {canConfirm:true}, {paymentReady:true}];
+  const api = loadBackgroundForTest({disableAutoStart:true});
+  const run = vm.runInNewContext(code + '\nexecutePendingBundleScanJob', {
+    console, getTabIds: async()=>[], openTransactionPage:async()=>({id:9}),
+    reportYahooLoginStatus:async()=>{}, closeTabsForScanFlow:async()=>{},
+    chrome:{tabs:{async sendMessage(id,msg) {
+      assert.equal(msg.type,'EXTRACT_BUNDLE_SCAN');
+      flags.push(msg.requireConfirmedFee);
+      return {success:true,result:actions.length === 4
+        ? {type:'shipping_ready',bundleShippingFeeText:'180円'}
+        : {type:'input_required',multipleShippingMethods:true}};
+    }}},
+    getBundleActionState:async()=>states[actions.length],
+    async clickBundleActionAndFollowTab(tab,action,ready) {
+      actions.push(action);
+      assert.ok(ready(states[actions.length]), action);
+      return {success:true,tab};
+    },
+    buildScanStatusPayload:api.buildScanStatusPayload,
+    updateScanStatus:async payload=>updates.push([payload.orderId,payload.bundleShippingFeeText]),
+    postScanDiagnostic:async(job,result,message)=>assert.fail(message)
+  });
+  await run({orderId:3666,orderStatus:'pending_bundle',bundleGroupId:'group'});
+  assert.deepEqual(actions,['input','placementOk','decide','confirm']);
+  assert.deepEqual(flags,[false,true]);
+  assert.deepEqual(updates,[[3666,'180円']]);
+}
+
 function testBundleInputActionCanRunFromWaitingAgreementState() {
   const api = loadBackgroundForTest();
 
@@ -12093,6 +12127,7 @@ await testMessageMouseFallbackDoesNotStealWorkflowFocus();
   testBuildScanStatusPayloadHandlesBundleRejected();
   testBuildScanStatusPayloadReportsBundleNoProgress();
   testBundleInputActionCanRunFromWaitingAgreementState();
+  await testMultiMethodBundleUsesOriginalInputBeforeReadingFee();
   await testPendingShipmentScanWaitsForRenderedShipmentState();
   await testTrackingRescanUsesPendingShipmentExtractorAndKeepsRescanFlag();
   await testNormalV2PendingShipmentScanUsesSellerInfoNameFallback();
