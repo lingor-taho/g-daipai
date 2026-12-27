@@ -248,7 +248,7 @@ function FullAdminLayout() {
           <Typography.Text className="admin-header-title" style={{ color: '#fff', fontSize: 16, fontWeight: 600 }}>g-daipai 后台</Typography.Text>
         </Space>
         <Space className="admin-header-actions">
-          {isMobile ? <YahooAccountStatusLights accounts={yahooAccounts} inHeader /> : null}
+          {isMobile ? <YahooAccountStatusLights accounts={yahooAccounts} unshippedCount={unshippedCount} inHeader /> : null}
           <Typography.Text className="admin-header-username" style={{ color: '#fff' }} title={username}>{username}</Typography.Text>
           <Button size="small" onClick={logout}>退出</Button>
         </Space>

@@ -17,6 +17,7 @@ const {chromium}=require('playwright');
       const flags=accountList.map(a=>({...a,account_id:a.id,transactionStartFlag:1,scanFlag:a.id,scanEveryIdleRuns:10,manualOrderImportFlag:0,paymentFlag:0,confirmReceiptFlag:0,auctionHistoryFlag:0,yahooLogin:{status:'ok'},captchaChallenge:a.id===2?{id:'email-B',type:'email',message:'需要邮箱验证码。'}:{id:`pin-${a.account_name}`,type:'pin',message:'需要 PIN 码'}}));
       const page=await browser.newPage({viewport:{width,height:900}});const errors=[];const writes=[];
       let fleamarketPinLock={taskId:501,productId:'z765432100'};
+      let unshippedCount=9;
       page.on('pageerror',e=>errors.push(e.message));
       await page.addInitScript(()=>{localStorage.setItem('token','browser-test-token');localStorage.setItem('role','admin');localStorage.setItem('username','test-admin');});
       await page.route('**/api/**',async route=>{
@@ -29,7 +30,7 @@ const {chromium}=require('playwright');
           if(url.pathname==='/api/admin/manual-captcha/close') flags.find(a=>a.account_id===body.account_id).captchaChallenge=null;
           if(url.pathname==='/api/admin/fleamarket-pin-lock/501/reopen') fleamarketPinLock=null;
         } else if(url.pathname==='/api/admin/accounts') data={items:accountList,total:accountList.length};
-        else if(url.pathname==='/api/admin/idle-flags') data={...flags[0],accounts:flags,fleamarketPinLock};
+        else if(url.pathname==='/api/admin/idle-flags') data={...flags[0],accounts:flags,fleamarketPinLock,unshippedCount};
         else if(url.pathname==='/api/admin/tasks/stats') data={total:0,pending:0,processing:0,failed:0,success:0,yahooLogin:{status:'ok'}};
         else if(url.pathname==='/api/admin/manual-order-import/batches/100') data={batch:{id:100,account_id:2,status:'ready',candidate_count:0},items:[]};
         await route.fulfill({contentType:'application/json',body:JSON.stringify(data)});
@@ -44,7 +45,14 @@ const {chromium}=require('playwright');
       await page.getByRole('button',{name:'添加 Yahoo 账号',exact:true}).waitFor();
       const lights=page.locator('[data-yahoo-status-lights]');
       assert.equal(await lights.locator('[data-yahoo-status-id]').count(),3);
-      assert.equal(await lights.innerText(),'','lights have no visible names or numbers');
+      const badge=lights.getByRole('status',{name:'未发货单数量'});
+      assert.equal(await lights.innerText(),'9','only the global unshipped count is visible');
+      if(width<768) {
+        const last=await lights.locator('[data-yahoo-status-id]').last().boundingBox();
+        const count=await badge.boundingBox();
+        const gap=count.x-last.x-last.width;
+        assert(gap>=0 && gap<=6,'mobile badge follows the last light without empty slots');
+      }
       assert.equal(await lights.getByRole('button',{name:'展开其他账号状态'}).count(),0,'no expansion for up to four accounts');
       for(const id of [1,2,3]) assert.equal(await lights.locator(`[data-yahoo-status-id="${id}"]`).getAttribute('data-status'),'green');
       await page.getByRole('button',{name:'添加 Yahoo 账号',exact:true}).click();
@@ -103,15 +111,23 @@ const {chromium}=require('playwright');
       await page.locator('.ant-popover-inner').getByText(`${flags[2].account_name}（yahoo-3）：插件离线`,{exact:true}).waitFor();
       await lights.locator('[data-yahoo-status-id="3"]').click();
       await page.screenshot({path:path.join(output,`yahoo-login-status-${width}.png`),fullPage:true});
+      unshippedCount=0;
       flags[1].yahooLogin={status:'unknown',message:''};
       await lights.getByRole('button',{name:'备号1（yahoo-2）：登录待确认',exact:true}).waitFor();
+      assert.equal(await badge.count(),0,'polling hides the badge at zero');
       assert.equal(await lights.locator('[data-yahoo-status-id="2"]').getAttribute('data-status'),'red','unknown login shows red');
       // Seven accounts: exactly four lights until the downward expansion is opened.
       for(const id of [4,5,6,7]) flags.push({...flags[0],account_id:id,account_name:`备号${id-1}`,yahoo_id:`yahoo-${id}`,is_primary:0,captchaChallenge:null,online:true,yahooLogin:{status:id===6?'failed':'ok'}});
       // Backup order comes from the API; primary still leads if the input moves it last.
       flags.push(flags.shift());
+      unshippedCount=123;
       await page.reload();
       const expand=lights.getByRole('button',{name:'展开其他账号状态',exact:true});await expand.waitFor();
+      assert.equal(await badge.innerText(),'123');
+      if(width<768) {
+        const count=await badge.boundingBox();
+        assert(count.x+count.width<=(await expand.boundingBox()).x,'mobile badge precedes expansion');
+      }
       assert.equal(await lights.locator('[data-yahoo-status-id]').count(),4);
       assert.equal(await lights.locator('[data-yahoo-status-id]').first().getAttribute('data-yahoo-status-id'),'1');
       const firstPositions=await lights.locator('[data-yahoo-status-id]').evaluateAll(nodes=>nodes.map(el=>Math.round(el.getBoundingClientRect().top)));

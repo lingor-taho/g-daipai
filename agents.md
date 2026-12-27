@@ -1,6 +1,6 @@
 # g-daipai 项目说明与当前计划
 
-**最后更新**: 2026-12-26
+**最后更新**: 2026-12-27
 
 本文件是后续接手本项目的主说明和计划记录。只保留当前仍有用的架构、业务规则、生产注意事项、验证命令和下一步计划；已解决且无后续价值的流水记录不要继续堆在这里。
 
@@ -19,7 +19,7 @@
 
 ## 项目概述
 
-2026-12-26 后台桌面侧栏的服务器状态灯右侧用红底白字角标显示全站未发货单数量，随原状态轮询刷新，见 0bw。
+2026-12-27 后台手机顶栏和桌面侧栏均显示全站未发货单数量。手机红色角标紧跟最后一盏可见的服务器状态灯，见 0bw。
 
 2026-12-26 后台发货和地址管理支持模糊搜索所属用户。主号插件使用 Windows 本机加密保存的邮政账号，填写后立即点击原登录链接，登录受阻时留页，首次登录及打印后重新登录均不接入 Debugger。收件地址页的 EMS 投递范围提示自动确认，见 0bo、0bv。
 
@@ -362,7 +362,8 @@ orders.task_id      N --- 0/1 tasks.id
 ### 0bw. 后台未发货单角标
 
 - 管理员 /api/admin/idle-flags 在账号循环外统计 shipments.status < 3（生成订单、待打印、已打印），沿用原 5 秒轮询。白色数字在红色圆形内居中，多位数自动加宽。删除、发货后下次刷新扣减，零时隐藏。与 Yahoo 订单的待发货超时提醒独立。
-- 发布更新 API 并重启、重新发布后台 dist。无表结构、用户端、插件变动。验证见发货管理与 shipmentAlerts 隔离测试。
+- 手机顶栏与桌面侧栏共用同一计数。手机按实际显示的灯数排布，角标在展开按钮之前，空间不足时省略标题末尾。
+- 已有桌面角标的环境只需重新发布后台 dist。首次启用计数还需更新并重启 API。无表结构、用户端、插件变动。
 
 ### 0bv. 邮政 EMS 投递范围提示
 
@@ -1603,9 +1604,9 @@ GET /api/plugin/diagnostics?type=trusted_input
 
 ## 最近重要变更摘要
 
-### 2026-12-26 后台未发货单角标
+### 2026-12-27 后台未发货单角标
 
-状态灯右侧的红底白字角标汇总所有用户的未发货单，不按 Yahoo 账号重复统计，详见 0bw。
+补齐手机顶栏漏传的未发货单数量。手机和桌面均按全站汇总，不按 Yahoo 账号重复统计，详见 0bw。
 
 ### 2026-12-26 邮政登录语言与地址确认
 
@@ -3291,6 +3292,7 @@ node scripts/run-isolated-regression.cjs src/server/routes/shipping.test.js
 Remove-Item Env:SHIPPING_BROWSER
 node scripts/run-isolated-regression.cjs src/server/routes/shipmentAlerts.test.js
 node src/admin/src/AdminLayout.display.test.js
+node scripts/yahoo-multi-account-browser.test.cjs
 node scripts/run-isolated-regression.cjs src/server/routes/packing.test.js
 node scripts/run-isolated-regression.cjs src/server/services/forceDateCleanup.test.js
 node scripts/postage-login.test.cjs
