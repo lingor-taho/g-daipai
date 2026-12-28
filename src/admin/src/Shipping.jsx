@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Button, Drawer, Empty, Input } from 'antd';
 import { CheckOutlined, DownOutlined, SearchOutlined } from '@ant-design/icons';
 import ShippingPage from '../../shared/Shipping';
+import BatchPrint from './ShippingBatchPrint';
 
 function ShippingUserPicker({ users, value, disabled, onChange }) {
   const [open, setOpen] = useState(false);
@@ -56,5 +57,5 @@ function ShippingUserPicker({ users, value, disabled, onChange }) {
 }
 
 export default function Shipping() {
-  return <ShippingPage staff UserPicker={ShippingUserPicker} />;
+  return <ShippingPage staff UserPicker={ShippingUserPicker} BatchPrint={BatchPrint} />;
 }

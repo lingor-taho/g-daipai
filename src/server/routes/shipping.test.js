@@ -47,6 +47,94 @@ async function call(who, url, body, expected = 200, method, extra = {}) {
   else assert.equal(res.status, expected, url + ': ' + JSON.stringify(info).slice(0, 240));
   return info;
 }
+async function checkBatchPrint(page) {
+  const originals = [];
+  async function createLabel(user, widths) {
+    const [address] = (await call(user, 'task/shipping/options')).addresses;
+    const { id } = await call(user, 'task/shipping/orders', {
+      address, addressId: address.id, method: 'EMS', requestKey: 'batch-print-test-' + widths.length,
+      items: [{ name: 'book', price: 120, qty: 1 }]
+    });
+    if (widths.length) {
+      const doc = await PDFDocument.create();
+      for (const width of widths) doc.addPage([width, 842]).drawText('Label ' + id);
+      const bytes = Buffer.from(await doc.save());
+      raw.prepare("UPDATE shipping_jobs SET stage='review' WHERE shipment_id=?").run(id);
+      await call(6, 'admin/shipping/' + id + '/recover?tracking=EN00000000' + widths.length + 'JP', bytes);
+      if (widths.length === 2) await call(6, 'admin/shipping/advance', { ids: [id], status: 2 });
+      const file = raw.prepare('SELECT pdf FROM shipments WHERE id=?').pluck().get(id);
+      originals.push({ file: files.location(raw, file), bytes });
+    }
+    return id;
+  }
+  const first = await createLabel(1, [510]);
+  const second = await createLabel(2, [600, 610]);
+  const missing = await createLabel(1, []);
+  const snapshot = () => raw.prepare('SELECT id,status,pdf,updated_at FROM shipments ORDER BY id').all();
+  const before = snapshot();
+  await page.getByRole('button', { name: '刷新', exact: true }).click();
+  const select = id => page.getByLabel('选择 #' + id, { exact: true });
+  const print = page.getByTitle('按列表顺序打印选中的发货单 PDF');
+  await select(first).waitFor();
+  assert.equal(await print.evaluate(el => el.previousElementSibling.textContent), '刷新');
+  assert(await print.isDisabled());
+  await select(first).check();
+  await select(second).check();
+  await select(missing).check();
+  assert(await print.isDisabled());
+  await page.getByText(/请取消勾选缺少 PDF/).waitFor();
+  await select(missing).uncheck();
+  // Intercept the call at the PDF frame. No real printer or external viewer is used.
+  await page.evaluate(() => {
+    window.printCalls = [];
+    document.addEventListener('load', e => {
+      if (e.target.title === '发货单打印预览') {
+        e.target.contentWindow.print = () => window.printCalls.push(e.target.src);
+      }
+    }, true);
+  });
+  const requests = [];
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname;
+    if (path.startsWith('/api/admin/shipping/')) requests.push(req.method() + ' ' + path);
+  });
+  if (process.env.SHIPPING_PREVIEW) await page.screenshot({ path: '.test-artifacts/shipping-batch.png' });
+  await print.click();
+  const preview = page.getByRole('dialog', { name: /2 单，共 3 页/ });
+  await preview.waitFor();
+  await page.waitForFunction(() => window.printCalls.length === 1);
+  const src = await preview.locator('iframe').getAttribute('src');
+  assert.deepEqual(await page.evaluate(() => window.printCalls), [src]);
+  const bytes = await page.evaluate(async url => Array.from(new Uint8Array(await (await fetch(url)).arrayBuffer())), src);
+  const merged = await PDFDocument.load(Buffer.from(bytes));
+  assert.deepEqual(merged.getPages().map(p => p.getWidth()), [600, 610, 510]);
+  assert.deepEqual(requests.filter(s => s.endsWith('/pdf')), [second, first].map(id => 'GET /api/admin/shipping/orders/' + id + '/pdf'));
+  await preview.getByRole('button', { name: /^关\s*闭$/ }).click();
+  await preview.waitFor({ state: 'detached' });
+  assert(await page.evaluate(url => fetch(url).then(() => false, () => true), src), 'Temporary URL released');
+  assert(await select(first).isChecked() && await select(second).isChecked());
+  await page.route('**/orders/' + first + '/pdf', route => route.fulfill({ status: 404, json: { error: '文件已清理' } }));
+  await print.click();
+  await page.getByText(/EN000000001JP.*整批未打印.*文件已清理/).waitFor();
+  await select(first).uncheck();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'pdfViewerEnabled', { value: false, configurable: true });
+  });
+  await print.click();
+  const manual = page.getByRole('dialog', { name: /1 单，共 2 页/ });
+  await manual.getByText(/浏览器无法直接打印/).waitFor();
+  assert.equal(await manual.locator('iframe').count(), 0);
+  const download = manual.getByRole('link', { name: '下载合并 PDF' });
+  assert.equal(await download.getAttribute('download'), '发货单-1单.pdf');
+  assert.match(await download.getAttribute('href'), /^blob:/);
+  await manual.getByRole('button', { name: /^关\s*闭$/ }).click();
+  assert.deepEqual(await page.evaluate(() => window.printCalls), [src]);
+  assert(requests.every(s => s.startsWith('GET ')));
+  assert.deepEqual(snapshot(), before);
+  for (const { file, bytes } of originals) assert.deepEqual(fs.readFileSync(file), bytes);
+}
+
 async function browserCheck() {
   const browser = await require('playwright').chromium.launch({ channel: 'chrome', headless: true });
   app.use(express.static('src/admin/dist'));
@@ -110,6 +198,7 @@ async function browserCheck() {
     assert.equal(await p.getByText(/内容品种别|交易性质|确认不含危险品/).count(), 0);
     await p.getByText('确认创建').click();
     await p.getByText('shirt · 600 円 × 2').waitFor();
+    assert.equal(await p.getByTitle('按列表顺序打印选中的发货单 PDF').count(), 0);
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.getByText('地址管理', { exact: true }).click();
     await p.getByText('＋ 新增地址').click();
@@ -194,6 +283,7 @@ async function browserCheck() {
     const pendingId = raw.prepare('SELECT id FROM shipments WHERE user_id=2 AND status=0').pluck().get();
     await call(4, 'admin/shipping/orders/' + pendingId, undefined, 200, 'DELETE');
     await badge.waitFor({ state: 'detached' });
+    await checkBatchPrint(admin);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

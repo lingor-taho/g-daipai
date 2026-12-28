@@ -395,7 +395,7 @@ function PdfButton({ request, row, run }) {
   );
 }
 
-export default function ShippingPage({ staff = false, owner = '', back, UserPicker }) {
+export default function ShippingPage({ staff = false, owner = '', back, UserPicker, BatchPrint }) {
   const [screen, setScreen] = useState('list');
   const [uid, setUid] = useState(owner);
   const [users, setUsers] = useState([]);
@@ -620,6 +620,9 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
                 </>
               )}
               <button onClick={() => run(load)}>刷新</button>
+              {staff && BatchPrint && (
+                <BatchPrint rows={data.rows.filter((row) => chosen.includes(row.id))} request={request} run={run} />
+              )}
             </div>
             {data.rows.length > 0 ? (
               <table>
