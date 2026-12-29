@@ -173,6 +173,10 @@
 .shipping-ui td.goods {
   min-width: 115px;
 }
+.shipping-ui .ship-tracking-link {
+  color: var(--accent);
+  text-decoration: underline;
+}
 .shipping-ui td button {
   font-size: 12px;
   padding: 4px 6px;

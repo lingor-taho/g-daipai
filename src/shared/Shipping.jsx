@@ -699,7 +699,22 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
                           </div>
                         ))}
                       </td>
-                      <td>{r.tracking}</td>
+                      <td>
+                        {r.tracking && (
+                          <a
+                            className="ship-tracking-link"
+                            href={'https://www.post.japanpost.jp/receive/tracking/result.php?' + new URLSearchParams({
+                              reqCodeNo1: r.tracking,
+                              searchKind: 'S002',
+                              locale: 'ja'
+                            })}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {r.tracking}
+                          </a>
+                        )}
+                      </td>
                       <td>
                         <em className={'s' + r.status}>{data.states[r.status]}</em>
                         {staff && r.stage && (

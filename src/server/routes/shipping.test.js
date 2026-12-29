@@ -163,6 +163,18 @@ async function browserCheck() {
     assert.equal(bounds.length, 7);
     assert(bounds.every((row, i) => !i || row.top >= bounds[i - 1].bottom), 'One address field per row');
   }
+  async function checkTrackingLink(page, tracking) {
+    const url = `https://www.post.japanpost.jp/receive/tracking/result.php?reqCodeNo1=${tracking}&searchKind=S002&locale=ja`;
+    const link = page.getByRole('link', { name: tracking, exact: true });
+    await link.waitFor();
+    assert.equal(await link.getAttribute('href'), url);
+    await page.context().route(url, (route) => route.fulfill({ contentType: 'text/html', body: 'Tracking fixture' }));
+    const source = page.url();
+    const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+    await popup.waitForURL(url);
+    assert.equal(page.url(), source);
+    await popup.close();
+  }
   async function chooseUser(page, id) {
     const picker = page.getByRole('button', { name: '所属用户' });
     await picker.click();
@@ -198,6 +210,7 @@ async function browserCheck() {
     assert.equal(await p.getByText(/内容品种别|交易性质|确认不含危险品/).count(), 0);
     await p.getByText('确认创建').click();
     await p.getByText('shirt · 600 円 × 2').waitFor();
+    assert.equal(await p.locator('.shipping-ui table a').count(), 0);
     assert.equal(await p.getByTitle('按列表顺序打印选中的发货单 PDF').count(), 0);
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.getByText('地址管理', { exact: true }).click();
@@ -268,7 +281,12 @@ async function browserCheck() {
     await admin.setViewportSize({ width: 1320, height: 860 });
     // Simulate an old shipped label whose PDF was removed in an earlier cleanup.
     const oldId = raw.prepare('SELECT id FROM shipments WHERE user_id=1 ORDER BY id DESC').pluck().get();
-    raw.prepare('UPDATE shipments SET status=3 WHERE id=?').run(oldId);
+    const tracking = 'EN562958325JP';
+    raw.prepare('UPDATE shipments SET status=3, tracking=? WHERE id=?').run(tracking, oldId);
+    await p.getByRole('button', { name: '返回列表' }).click();
+    await admin.locator('.shipping-ui').getByRole('button', { name: '刷新', exact: true }).click();
+    await checkTrackingLink(p, tracking);
+    await checkTrackingLink(admin, tracking);
     const original = await pageFor(4, 1280, '/#/data-cleanup');
     const badge = original.getByRole('status', { name: '未发货单数量' });
     await badge.waitFor();
