@@ -33,7 +33,7 @@ function router(staff) {
   if (staff) {
     r.get(
       '/users',
-      endpoint(() => db.prepare("SELECT id,username FROM users WHERE role='user' ORDER BY username").all())
+      endpoint(() => db.prepare("SELECT id,username,user_level FROM users WHERE role='user' ORDER BY username").all())
     );
     r.post(
       '/advance',

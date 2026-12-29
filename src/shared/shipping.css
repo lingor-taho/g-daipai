@@ -209,7 +209,16 @@
     grid-column: 1 / -1;
   }
 }
+.ship-mobile-selection {
+  display: none;
+}
 @media (max-width: 1050px) {
+  .ship-mobile-selection {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-basis: 100%;
+  }
   .shipping-ui {
     padding: 9px;
   }

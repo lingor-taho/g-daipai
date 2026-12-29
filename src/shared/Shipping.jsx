@@ -448,7 +448,7 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
         setPage(Math.max(1, Math.ceil(next.total / 30)));
         setChosen([]);
       } else {
-        setData(next);
+        setData({ ...next, page, query });
         setChosen((ids) => ids.filter((id) => next.rows.some((r) => r.id === id)));
       }
     }
@@ -518,6 +518,7 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
       });
   }
   const all = data.rows.map((r) => r.id);
+  const allChosen = all.length > 0 && all.every((id) => chosen.includes(id));
   const checkable = (s) =>
     chosen.length > 0 && chosen.every((key) => data.rows.some((r) => r.id === key && r.status === s));
   return (
@@ -546,7 +547,7 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
             {staff && (
               <UserPicker
                 key={screen}
-                users={users}
+                users={screen === 'addresses' ? users.filter((user) => Number(user.user_level || 1) < 3) : users}
                 value={uid}
                 disabled={busy}
                 onChange={(id) => {
@@ -623,6 +624,20 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
               {staff && BatchPrint && (
                 <BatchPrint rows={data.rows.filter((row) => chosen.includes(row.id))} request={request} run={run} />
               )}
+              {staff && (
+                <div className="ship-mobile-selection">
+                  <button
+                    type="button"
+                    disabled={!all.length || allChosen || data.page !== page || data.query !== query}
+                    onClick={() => setChosen(all)}
+                  >
+                    全选当前页
+                  </button>
+                  <button type="button" disabled={!chosen.length} onClick={() => setChosen([])}>
+                    取消全选
+                  </button>
+                </div>
+              )}
             </div>
             {data.rows.length > 0 ? (
               <table>
@@ -634,7 +649,7 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
                           <input
                             type="checkbox"
                             aria-label="全选当前页"
-                            checked={all.every((n) => chosen.includes(n))}
+                            checked={allChosen}
                             onChange={(e) => setChosen(e.target.checked ? all : [])}
                           />
                         </th>

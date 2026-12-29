@@ -215,6 +215,15 @@ async function browserCheck() {
     assert.equal(await admin.getByText('查询订单').count(), 0);
     await admin.setViewportSize({ width: 390, height: 844 });
     await admin.getByText('地址管理', { exact: true }).click();
+    await admin.getByRole('button', { name: '所属用户' }).click();
+    const addressSearch = admin.getByPlaceholder('搜索用户');
+    const addressPicker = admin.getByRole('dialog');
+    await addressPicker.getByRole('button', { name: 'buyer3', exact: true }).waitFor();
+    assert.equal(await addressPicker.getByRole('button', { name: /^buyer[47]$/ }).count(), 0);
+    await addressSearch.fill('buyer7');
+    await addressPicker.getByText('未找到用户', { exact: true }).waitFor();
+    await addressSearch.press('Escape');
+    await addressSearch.waitFor({ state: 'hidden' });
     await chooseUser(admin, 1);
     await admin.getByText('编辑', { exact: true }).first().click();
     await checkAddressRows(admin);
@@ -243,6 +252,20 @@ async function browserCheck() {
     await admin.getByText('确认创建').click();
     await admin.getByText('发货日期 ' + dates[6], {exact: true}).waitFor();
     assert.equal(raw.prepare('SELECT dispatch_date FROM shipments WHERE user_id=2 ORDER BY id DESC').pluck().get(), dates[6]);
+    const selectPage = admin.getByRole('button', { name: '全选当前页', exact: true });
+    const cancelSelection = admin.getByRole('button', { name: '取消全选', exact: true });
+    const rows = admin.getByRole('checkbox', { name: /^选择 #/ });
+    assert.equal(await selectPage.count(), 0);
+    await admin.setViewportSize({ width: 390, height: 844 });
+    assert(await rows.count() > 1);
+    assert(await cancelSelection.isDisabled());
+    await selectPage.click();
+    assert((await rows.evaluateAll(inputs => inputs.map(input => input.checked))).every(Boolean));
+    assert(await selectPage.isDisabled());
+    await rows.first().uncheck();
+    await cancelSelection.click();
+    assert((await rows.evaluateAll(inputs => inputs.map(input => input.checked))).every(checked => !checked));
+    await admin.setViewportSize({ width: 1320, height: 860 });
     // Simulate an old shipped label whose PDF was removed in an earlier cleanup.
     const oldId = raw.prepare('SELECT id FROM shipments WHERE user_id=1 ORDER BY id DESC').pluck().get();
     raw.prepare('UPDATE shipments SET status=3 WHERE id=?').run(oldId);
@@ -312,6 +335,7 @@ async function run() {
       assert.equal((await call(4, 'auth/admin-login', credentials)).role, role);
       await call(4, 'auth/login', credentials, 403);
     }
+    raw.prepare("INSERT INTO users(id,username,password_hash,role,user_level) VALUES(7,'buyer7','x','user',3)").run();
     const c = 'task/shipping/',
       a = 'admin/shipping/';
     const address = {
