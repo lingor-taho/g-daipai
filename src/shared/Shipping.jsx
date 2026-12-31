@@ -467,7 +467,7 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
   useEffect(() => {
     if (staff)
       request('/users')
-        .then(setUsers)
+        .then((list) => setUsers(list.filter((user) => Number(user.user_level || 1) < 3)))
         .catch((e) => setNotice(e.message));
   }, []);
   function go(next) {
@@ -547,7 +547,7 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
             {staff && (
               <UserPicker
                 key={screen}
-                users={screen === 'addresses' ? users.filter((user) => Number(user.user_level || 1) < 3) : users}
+                users={users}
                 value={uid}
                 disabled={busy}
                 onChange={(id) => {
