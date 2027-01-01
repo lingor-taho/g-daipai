@@ -173,6 +173,9 @@
 .shipping-ui td.goods {
   min-width: 115px;
 }
+.shipping-ui td.ship-remark {
+  max-width: 12em;
+}
 .shipping-ui .ship-tracking-link {
   color: var(--accent);
   text-decoration: underline;
@@ -251,6 +254,17 @@
   }
   .shipping-ui td:empty {
     display: none;
+  }
+  .shipping-ui td.ship-remark {
+    width: 100%;
+    max-width: 100%;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .shipping-ui td.ship-remark::before {
+    content: '备注';
+    color: var(--client-muted, #5d7085);
+    margin-right: 6px;
   }
   .shipping-ui td.goods {
     width: 100%;

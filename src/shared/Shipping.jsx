@@ -132,6 +132,7 @@ function Composer({ owner, staff, request, run, done, bookOnly }) {
   const [aid, setAid] = useState(0);
   const [method, setMethod] = useState('EMS');
   const [box, setBox] = useState('');
+  const [remark, setRemark] = useState('');
   const [dispatchDate, setDispatchDate] = useState('');
   const [items, setItems] = useState([]);
   const [input, setInput] = useState(blankItem);
@@ -209,6 +210,7 @@ function Composer({ owner, staff, request, run, done, bookOnly }) {
         address,
         method,
         box: box ? Number(box) : null,
+        remark,
         ...(staff && dispatchDate ? { dispatchDate } : {}),
         items
       });
@@ -274,6 +276,15 @@ function Composer({ owner, staff, request, run, done, bookOnly }) {
           </label>
         )}
       </div>
+      <label>
+        备注
+        <input
+          placeholder="选填，仅在发货单列表显示"
+          maxLength={250}
+          value={remark}
+          onChange={(e) => setRemark(e.target.value)}
+        />
+      </label>
       <h3>申报物品</h3>
       {items.map((i, n) => (
         <div key={n} className="ship-bar item">
@@ -656,7 +667,7 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
                         <th>用户名</th>
                       </>
                     )}
-                    {['收货人', '物流方式', '箱号', '商品信息', '物流单号', '状态', '更新时间', 'PDF', '操作'].map(
+                    {['收货人', '物流方式', '箱号', '备注', '商品信息', '物流单号', '状态', '更新时间', 'PDF', '操作'].map(
                       (s) => (
                         <th key={s}>{s}</th>
                       )
@@ -692,6 +703,7 @@ export default function ShippingPage({ staff = false, owner = '', back, UserPick
                         {staff && r.dispatch_date && <small>发货日期 {r.dispatch_date}</small>}
                       </td>
                       <td>{r.box && r.box + ' 号箱'}</td>
+                      <td className="ship-remark">{r.remark}</td>
                       <td className="goods">
                         {r.items.map((i, n) => (
                           <div key={n}>

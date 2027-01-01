@@ -19,6 +19,8 @@
 
 ## 项目概述
 
+2027-01-01 前后台创建发货单支持选填备注，两个列表均可查看，已本地验证，发布步骤见「发货单备注」。
+
 2027-01-01 落札时间跨年补年已本地修复。生产只读核实两笔错年订单，尚未部署和回填，见当前主计划。
 
 2026-12-29 前后台发货单列表的物流单号可点击，在新窗口打开日本邮政日文追踪页，见 0bz。
@@ -321,6 +323,7 @@ orders.task_id      N --- 0/1 tasks.id
 
 当前状态：
 
+- `shipments.remark` 保存单张发货单的备注，默认为空字符串。仅供前后台列表显示，不传给邮政插件。
 - 后台打印仅通过原接口读取各发货单 PDF，不写回文件或打印状态。浏览器端实现见 0bx。
 - 用户装箱关系 `user_packing_boxes` 只保存 user_id、product_id、box_number，按商品唯一。独立的 `user_box_numbers` 按用户保留历史箱号和手动发货时间，`receipt_box_candidates` 随确认收货领取记录释放。详见 0bj。
 - P 商品发货扫描识别交易页的可见取消标题并沿现有扫描流程更新为取消，详见0ay。
@@ -361,6 +364,10 @@ orders.task_id      N --- 0/1 tasks.id
 ---
 
 ## 当前主计划
+
+### 发货单备注
+
+- 更新 API 的 `models/index.js` 和 `services/shipping.js` 并重启，自动为旧库补充 `shipments.remark`，再发布前后台 dist。无需回填历史单或更新插件。已用旧版结构的临时库验证升级和再次启动。
 
 ### 跨年落札时间
 
@@ -1632,6 +1639,8 @@ GET /api/plugin/diagnostics?type=trusted_input
 ---
 
 ## 最近重要变更摘要
+
+- 2027-01-01 前后台在「申报物品」上方增加选填的单行备注，最多 250 字符。桌面列表在箱号和商品信息之间显示备注，手机有备注时在商品信息上方单独显示一行。
 
 - 2027-01-01 普通、商城、P 成交和插件手动导入按日本时间推断 Yahoo 月日的年份，保留原本地时钟入库口径及超过一天的未来日期回推规则。修复北京时间除夕 23 点日本已跨年的错年问题。
 
@@ -3322,6 +3331,8 @@ npm run regression
 ---
 
 ## 常用验证命令
+
+发货单备注使用下方两端构建与 `SHIPPING_BROWSER=1` 的 shipping.test.js 专项，验证创建位置、保存和跨端显示、切换用户清空、桌面列顺序、手机独立行及邮政任务不含备注。
 
 跨年落札专项运行 `node scripts/repair-new-year-orders.test.js`、`node yahoo-plugin/background.test.js`、`node scripts/run-isolated-regression.cjs src/server/routes/fleamarketPurchase.time.test.js`。
 

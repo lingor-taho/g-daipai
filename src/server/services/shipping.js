@@ -18,6 +18,7 @@ function ensureSchema(db) {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       request_key TEXT NOT NULL, address TEXT NOT NULL, method TEXT NOT NULL,
       box INTEGER, category TEXT NOT NULL, paid INTEGER NOT NULL, dispatch_date TEXT,
+      remark TEXT NOT NULL DEFAULT '',
       status INTEGER NOT NULL DEFAULT 0 CHECK(status BETWEEN 0 AND 3),
       updated_at TEXT NOT NULL, tracking TEXT UNIQUE, pdf TEXT,
       UNIQUE(user_id,request_key), UNIQUE(user_id,box)
@@ -130,6 +131,7 @@ function create(db, uid, input, staff = false) {
     409
   );
   check(methods.includes(method), '请选择物流方式');
+  const remark = field(input.remark, '备注', true);
   // NULL preserves the original execution-time default for clients and existing orders.
   const dispatchDate = input.dispatchDate ?? null;
   if (dispatchDate !== null) {
@@ -144,10 +146,10 @@ function create(db, uid, input, staff = false) {
   // Legacy NOT NULL columns: empty category and -1 mean unspecified. Only Japan Post supplies these values.
   const result = db
     .prepare(
-      `INSERT INTO shipments(user_id,request_key,address,method,box,category,paid,dispatch_date,updated_at)
-    VALUES(?,?,?,?,?,'',-1,?,?)`
+      `INSERT INTO shipments(user_id,request_key,address,method,box,category,paid,dispatch_date,remark,updated_at)
+    VALUES(?,?,?,?,?,'',-1,?,?,?)`
     )
-    .run(uid, requestKey, address.info, method, box ?? null, dispatchDate, new Date().toISOString());
+    .run(uid, requestKey, address.info, method, box ?? null, dispatchDate, remark, new Date().toISOString());
   const key = result.lastInsertRowid;
   const insert = db.prepare('INSERT INTO shipping_items VALUES (?,?,?,?,?)');
   let total = 0;
@@ -186,7 +188,7 @@ function list(db, uid, query, staff) {
     .get(...args);
   const rows = db
     .prepare(
-      `SELECT s.id,s.address,s.method,s.box,s.status,s.updated_at,s.tracking,s.pdf
+      `SELECT s.id,s.address,s.method,s.box,s.remark,s.status,s.updated_at,s.tracking,s.pdf
     ${staff ? ',s.user_id,u.username,s.dispatch_date,j.stage,j.step,j.error,j.expires' : ''}
     ${from} ORDER BY s.id DESC LIMIT 30 OFFSET ?`
     )

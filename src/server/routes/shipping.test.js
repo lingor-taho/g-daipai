@@ -163,6 +163,27 @@ async function browserCheck() {
     assert.equal(bounds.length, 7);
     assert(bounds.every((row, i) => !i || row.top >= bounds[i - 1].bottom), 'One address field per row');
   }
+  async function fillRemark(page, value) {
+    const input = page.getByLabel('备注', { exact: true });
+    await input.fill(value);
+    const heading = page.getByRole('heading', { name: '申报物品' });
+    const box = await input.boundingBox();
+    assert(box.y + box.height <= (await heading.boundingBox()).y);
+  }
+  async function checkRemark(page, value, mobile) {
+    const note = page.locator('.shipping-ui td.ship-remark').filter({ hasText: value });
+    await note.waitFor();
+    const cell = await note.boundingBox();
+    const goods = await note.locator('+ td.goods').boundingBox();
+    if (mobile) {
+      assert(cell.y + cell.height <= goods.y && cell.width === goods.width);
+    } else {
+      assert(cell.x + cell.width <= goods.x && cell.y === goods.y);
+      const headers = await page.locator('.shipping-ui th').allTextContents();
+      assert.deepEqual(headers.slice(headers.indexOf('箱号'), headers.indexOf('商品信息') + 1), ['箱号', '备注', '商品信息']);
+    }
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
   async function checkTrackingLink(page, tracking) {
     const url = `https://www.post.japanpost.jp/receive/tracking/result.php?reqCodeNo1=${tracking}&searchKind=S002&locale=ja`;
     const link = page.getByRole('link', { name: tracking, exact: true });
@@ -201,6 +222,8 @@ async function browserCheck() {
     const p = await pageFor(1, 360, '/won');
     await p.locator('button[title=buyer1]').click();
     await p.getByText('＋ 创建发货单').click();
+    const userRemark = '易碎，请加固包装';
+    await fillRemark(p, userRemark);
     await p.getByLabel('物品名称').fill('shirt');
     assert.equal(await p.getByLabel(/发货日期/).count(), 0);
     await p.getByLabel('单价').fill('600');
@@ -213,6 +236,10 @@ async function browserCheck() {
     assert.equal(await p.getByText(/内容品种别|交易性质|确认不含危险品/).count(), 0);
     await p.getByText('确认创建').click();
     await p.getByText('shirt · 600 円 × 2').waitFor();
+    await checkRemark(p, userRemark, true);
+    await p.setViewportSize({ width: 1320, height: 860 });
+    await checkRemark(p, userRemark, false);
+    await p.setViewportSize({ width: 360, height: 860 });
     assert.equal(await p.locator('.shipping-ui table a').count(), 0);
     assert.equal(await p.getByTitle('按列表顺序打印选中的发货单 PDF').count(), 0);
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -227,6 +254,7 @@ async function browserCheck() {
     await p.getByText(/Other.*0123/).waitFor();
     const admin = await pageFor(6, 1320, '/#/tasks');
     await admin.getByText('shirt · 600 円 × 2').waitFor();
+    await checkRemark(admin, userRemark, false);
     if (process.env.SHIPPING_PREVIEW) await admin.screenshot({ path: '.test-artifacts/shipping-staff.png' });
     assert.equal(await admin.getByText('查询订单').count(), 0);
     await admin.setViewportSize({ width: 390, height: 844 });
@@ -244,10 +272,14 @@ async function browserCheck() {
     assert.deepEqual(await date.locator('option').evaluateAll(opts => opts.map(o => o.value)), dates);
     assert.equal(await date.inputValue(), dates[1]);
     await date.selectOption(dates[0]);
+    await fillRemark(admin, '不应带到下一位用户');
     await admin.getByText('shirt · 600 円 × 2').click();
     assert.equal(await admin.getByLabel('物品名称').inputValue(), 'shirt');
     await chooseUser(admin, 2);
     assert.equal(await admin.getByLabel('物品名称').inputValue(), '');
+    assert.equal(await admin.getByLabel('备注', { exact: true }).inputValue(), '');
+    const staffRemark = '仓库留存 ' + 'A'.repeat(65);
+    await fillRemark(admin, staffRemark);
     assert.equal(await date.inputValue(), dates[1]);
     await date.selectOption(dates[6]);
     await admin.getByLabel('物品名称').fill('test');
@@ -258,12 +290,15 @@ async function browserCheck() {
     assert.equal(await admin.getByText(/内容品种别|交易性质|确认不含危险品/).count(), 0);
     await admin.getByText('确认创建').click();
     await admin.getByText('发货日期 ' + dates[6], {exact: true}).waitFor();
+    await checkRemark(admin, staffRemark, false);
     assert.equal(raw.prepare('SELECT dispatch_date FROM shipments WHERE user_id=2 ORDER BY id DESC').pluck().get(), dates[6]);
     const selectPage = admin.getByRole('button', { name: '全选当前页', exact: true });
     const cancelSelection = admin.getByRole('button', { name: '取消全选', exact: true });
     const rows = admin.getByRole('checkbox', { name: /^选择 #/ });
     assert.equal(await selectPage.count(), 0);
     await admin.setViewportSize({ width: 390, height: 844 });
+    await checkRemark(admin, staffRemark, true);
+    if (process.env.SHIPPING_PREVIEW) await admin.screenshot({ path: '.test-artifacts/shipping-remarks.png' });
     assert(await rows.count() > 1);
     assert(await cancelSelection.isDisabled());
     await selectPage.click();
@@ -399,18 +434,25 @@ async function run() {
     }
     const unshipped = async () => (await call(4, 'admin/idle-flags')).unshippedCount;
     assert.equal(await unshipped(), 0);
-    const { id } = await call(1, c + 'orders', input);
+    const remark = '货架 B-3 <轻放>';
+    await call(1, c + 'orders', { ...input, remark: '字'.repeat(251) }, 400);
+    const { id } = await call(1, c + 'orders', { ...input, remark: '  ' + remark + '  ' });
     assert.equal((await call(1, c + 'orders', input)).id, id);
+    assert.equal(raw.prepare('SELECT remark FROM shipments WHERE id=?').pluck().get(id), remark);
+    assert.equal((await call(4, a + 'orders')).rows[0].remark, remark);
     await call(6, a + 'orders?user=1', { ...input, requestKey: 'test-creation-02' }, 409);
     const other = await call(6, a + 'orders?user=2', { ...input, addressId: 2 });
+    assert.equal((await call(2, c + 'orders')).rows[0].remark, '');
     assert.deepEqual((await call(1, c + 'options')).boxes, [36]);
     const second = await call(6, a + 'orders?user=1', {
       ...input,
       method: '海运',
+      remark: '后台代建',
       requestKey: 'test-creation-02',
       box: null,
       items: [{ ...items[1], qty: 3 }]
     });
+    assert.equal((await call(1, c + 'orders')).rows[0].remark, '后台代建');
     assert.equal((await call(1, c + 'options')).recent[0].qty, 3);
     await call(1, c + 'orders/' + second.id, undefined, 200, 'DELETE');
     assert.equal(await unshipped(), 2, 'Count both owners, excluding the deleted shipment');
@@ -423,6 +465,7 @@ async function run() {
     const job = await claim();
     assert.equal(job.shipmentId, id);
     assert.equal(job.dispatchDate, null);
+    assert(!('remark' in job) && !JSON.stringify(job).includes(remark));
     assert(!('category' in job || 'paid' in job || 'confirmed' in job));
     assert.equal(await claim(), undefined);
     const tracking = 'EN000000001JP';

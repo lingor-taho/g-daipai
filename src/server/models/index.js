@@ -464,6 +464,7 @@ db.transaction(() => {
   ensureColumn('user_box_numbers', 'shipment_frozen', 'INTEGER NOT NULL DEFAULT 0');
   require('../services/shipping').ensureSchema(db);
   ensureColumn('shipments', 'dispatch_date', 'TEXT');
+  ensureColumn('shipments', 'remark', "TEXT NOT NULL DEFAULT ''");
 }).immediate();
 function decorateAccount(row) {
   if(!row || !row.account_id) return row;
