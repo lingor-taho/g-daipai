@@ -1,6 +1,6 @@
 # g-daipai 项目说明与当前计划
 
-**最后更新**: 2026-12-29
+**最后更新**: 2027-01-01
 
 本文件是后续接手本项目的主说明和计划记录。只保留当前仍有用的架构、业务规则、生产注意事项、验证命令和下一步计划；已解决且无后续价值的流水记录不要继续堆在这里。
 
@@ -18,6 +18,8 @@
 ---
 
 ## 项目概述
+
+2027-01-01 落札时间跨年补年已本地修复。生产只读核实两笔错年订单，尚未部署和回填，见当前主计划。
 
 2026-12-29 前后台发货单列表的物流单号可点击，在新窗口打开日本邮政日文追踪页，见 0bz。
 
@@ -359,6 +361,11 @@ orders.task_id      N --- 0/1 tasks.id
 ---
 
 ## 当前主计划
+
+### 跨年落札时间
+
+- 更新 API 的 services/yahooWonTime.js 并重启，更新各账号 yahoo-plugin/background.js 并重载以修复手动导入。无表结构或两端页面变更。
+- 全站查询 3686 条，末页仅 3753、3754 落在 2026 元旦。生产逐件核实 v1258407685、x1188979690 应为 2027-01-01 00:19、00:24。服务器项目根目录运行 `node scripts/repair-new-year-orders.js`，复核后加 `--apply`。仅两笔原值匹配时备份校验后事务更新 won_at，其他创建时间和落札时间相差至少 300 天的记录仅列出。执行后复查订单及预览。
 
 ### 发货功能从 b370486 升级
 
@@ -1625,6 +1632,8 @@ GET /api/plugin/diagnostics?type=trusted_input
 ---
 
 ## 最近重要变更摘要
+
+- 2027-01-01 普通、商城、P 成交和插件手动导入按日本时间推断 Yahoo 月日的年份，保留原本地时钟入库口径及超过一天的未来日期回推规则。修复北京时间除夕 23 点日本已跨年的错年问题。
 
 ### 2026-12-29 发货单物流单号链接
 
@@ -3313,6 +3322,8 @@ npm run regression
 ---
 
 ## 常用验证命令
+
+跨年落札专项运行 `node scripts/repair-new-year-orders.test.js`、`node yahoo-plugin/background.test.js`、`node scripts/run-isolated-regression.cjs src/server/routes/fleamarketPurchase.time.test.js`。
 
 0bz 使用下方两端构建与 `SHIPPING_BROWSER=1` 的 shipping.test.js 专项，验证用户端手机和后台桌面点击后在新窗口打开正确地址。测试使用拦截响应。
 

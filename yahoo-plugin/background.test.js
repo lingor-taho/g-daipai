@@ -10925,6 +10925,7 @@ async function testExecuteBidTaskRetriesTransientServerTabErrorOnce() {
 }
 
 async function testExecuteBidTaskDoesNotWaitForUpdateWhenCreatedTabAlreadyComplete() {
+  const endTime = new Date(Date.now() + 3600000).toISOString();
   const statusBodies = [];
   const messageTypes = [];
   let onUpdatedListenerRegistered = false;
@@ -10960,7 +10961,7 @@ async function testExecuteBidTaskDoesNotWaitForUpdateWhenCreatedTabAlreadyComple
           return {
             auctionId: 'w1233744381',
             currentPrice: 19313,
-            endTime: '2026-12-28T23:05:11+09:00'
+            endTime: endTime
           };
         }
         if (msg.type === 'EXECUTE_BID' || msg.type === 'EXECUTE_BID_V2') {
@@ -10984,7 +10985,7 @@ async function testExecuteBidTaskDoesNotWaitForUpdateWhenCreatedTabAlreadyComple
     strategy: 'direct',
     bid_mode: 'bid',
     tax_type: 'tax_zero',
-    end_time: '2026-12-28T23:05:11+09:00'
+    end_time: endTime
   }, { alreadyClaimed: true });
 
   assert.equal(onUpdatedListenerRegistered, false);
@@ -11275,6 +11276,7 @@ async function testExecuteBidTaskPostsPageDiagnosticBeforeClosingTimedOutLoading
 }
 
 async function testExecuteBidTaskRetriesTimeoutFailureBeforeStatusFailed() {
+  const endTime = new Date(Date.now() + 3600000).toISOString();
   const calls = [];
   const removedTabs = [];
   let createCount = 0;
@@ -11320,7 +11322,7 @@ async function testExecuteBidTaskRetriesTimeoutFailureBeforeStatusFailed() {
           return {
             auctionId: 'w1233744381',
             currentPrice: 19313,
-            endTime: '2026-12-28T23:05:11+09:00'
+            endTime: endTime
           };
         }
         if (msg.type === 'EXECUTE_BID' || msg.type === 'EXECUTE_BID_V2') {
@@ -11358,7 +11360,7 @@ async function testExecuteBidTaskRetriesTimeoutFailureBeforeStatusFailed() {
     strategy: 'direct',
     bid_mode: 'bid',
     tax_type: 'tax_zero',
-    end_time: '2026-12-28T23:05:11+09:00'
+    end_time: endTime
   }, { alreadyClaimed: true });
 
   const statuses = calls.filter(call => call.type === 'status').map(call => call.body.status);
@@ -11371,6 +11373,7 @@ async function testExecuteBidTaskRetriesTimeoutFailureBeforeStatusFailed() {
 }
 
 async function testExecuteBidTaskMarksFailedWhenTimeoutRetryAlsoFails() {
+  const endTime = new Date(Date.now() + 3600000).toISOString();
   const calls = [];
   const removedTabs = [];
   let createCount = 0;
@@ -11416,7 +11419,7 @@ async function testExecuteBidTaskMarksFailedWhenTimeoutRetryAlsoFails() {
           return {
             auctionId: 'w1233744381',
             currentPrice: 19313,
-            endTime: '2026-12-28T23:05:11+09:00'
+            endTime: endTime
           };
         }
         if (msg.type === 'EXECUTE_BID' || msg.type === 'EXECUTE_BID_V2') {
@@ -11451,7 +11454,7 @@ async function testExecuteBidTaskMarksFailedWhenTimeoutRetryAlsoFails() {
     strategy: 'direct',
     bid_mode: 'bid',
     tax_type: 'tax_zero',
-    end_time: '2026-12-28T23:05:11+09:00'
+    end_time: endTime
   }, { alreadyClaimed: true });
 
   const statuses = calls.filter(call => call.type === 'status').map(call => call.body.status);
@@ -12100,6 +12103,10 @@ function testHttpProductParserRecognizesArrivalShipping() {
 async function run() {
   testHttpProductParserRecognizesArrivalShipping();
   testYahooMessageJobsUseFortyFiveSecondTimeout();
+  const { parseYahooWonTimeMs } = loadBackgroundForTest({ disableAutoStart: true });
+  const rollover = Date.parse('2026-12-31T15:26:04Z');
+  assert.equal(parseYahooWonTimeMs('1/1 00:24', rollover), new Date(2027, 0, 1, 0, 24).getTime());
+  assert.equal(parseYahooWonTimeMs('12/31 23:42', rollover), new Date(2026, 11, 31, 23, 42).getTime());
   testBiddingSyncUsesFiveMinuteTimeoutAndClosesTimedOutTab();
   testPaymentSyntheticClickWaitsTenSecondsForNextState();
   await testExpiredCacheRequiresCurrentPageVerification();
